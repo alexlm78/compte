@@ -1,0 +1,278 @@
+// Data access layer: the TypeScript twin of internal/store in the Go version.
+import type { DB } from "./db.js";
+
+// ---- Types ----
+// A union of string literals is TS's idiomatic "enum": the compiler rejects anything else.
+export type TxKind = "expense" | "income" | "payment";
+export type Frequency = "once" | "weekly" | "monthly" | "yearly";
+
+export interface Account {
+  id: number;
+  name: string;
+  kind: string;
+  currency_code: string;
+  opening_minor: number;
+  balance_minor: number;
+}
+
+export interface Transaction {
+  id: number;
+  account_id: number;
+  category_id: number | null; // `| null` mirrors Go's *int64
+  budget_id: number | null;
+  kind: TxKind;
+  amount_minor: number;
+  description: string;
+  occurred_on: string;
+}
+
+export interface ScheduledPayment {
+  id: number;
+  account_id: number;
+  category_id: number | null;
+  name: string;
+  amount_minor: number;
+  frequency: Frequency;
+  next_due_on: string;
+  remind_days_before: number;
+  active: number; // SQLite has no boolean: 0 | 1
+}
+
+export interface Reminder {
+  id: number;
+  scheduled_payment_id: number;
+  name: string;
+  due_on: string;
+  remind_on: string;
+}
+
+export interface BudgetStatus {
+  id: number;
+  name: string;
+  limit_minor: number;
+  spent_minor: number;
+  remaining_minor: number;
+  over: boolean;
+}
+
+// Custom error class: the HTTP layer maps it to 400 (Go used errors.Is(ErrInvalid)).
+export class InvalidError extends Error {}
+export class NotFoundError extends Error {}
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+export class Store {
+  constructor(private readonly db: DB) {}
+
+  // ---- currencies ----
+  listCurrencies(): { code: string; name: string; minor_unit: number }[] {
+    return this.db
+      .prepare("SELECT code, name, minor_unit FROM currencies ORDER BY code")
+      .all() as unknown as { code: string; name: string; minor_unit: number }[];
+  }
+
+  // ---- accounts ----
+  createAccount(input: Partial<Account>): Account {
+    if (!input.name || !input.currency_code) throw new InvalidError("name and currency_code required");
+    const kind = input.kind ?? "checking";
+    const opening = input.opening_minor ?? 0;
+    try {
+      const r = this.db
+        .prepare("INSERT INTO accounts (name, kind, currency_code, opening_minor) VALUES (?,?,?,?)")
+        .run(input.name, kind, input.currency_code, opening);
+      return {
+        id: Number(r.lastInsertRowid),
+        name: input.name,
+        kind,
+        currency_code: input.currency_code,
+        opening_minor: opening,
+        balance_minor: opening,
+      };
+    } catch (e) {
+      throw new InvalidError((e as Error).message);
+    }
+  }
+
+  listAccounts(): Account[] {
+    return this.db
+      .prepare(
+        `SELECT a.id, a.name, a.kind, a.currency_code, a.opening_minor,
+                a.opening_minor + COALESCE(SUM(CASE t.kind WHEN 'income' THEN t.amount_minor
+                                                           ELSE -t.amount_minor END), 0) AS balance_minor
+         FROM accounts a LEFT JOIN transactions t ON t.account_id = a.id
+         WHERE a.archived = 0 GROUP BY a.id ORDER BY a.name`,
+      )
+      .all() as unknown as Account[];
+  }
+
+  // ---- transactions ----
+  createTransaction(input: Partial<Transaction>): Transaction {
+    if (!input.amount_minor || input.amount_minor <= 0) throw new InvalidError("amount_minor must be > 0");
+    const t = {
+      account_id: input.account_id ?? 0,
+      category_id: input.category_id ?? null,
+      budget_id: input.budget_id ?? null,
+      kind: input.kind ?? "expense",
+      amount_minor: input.amount_minor,
+      description: input.description ?? "",
+      occurred_on: input.occurred_on ?? today(),
+    };
+    try {
+      const r = this.db
+        .prepare(
+          `INSERT INTO transactions (account_id, category_id, budget_id, kind, amount_minor, description, occurred_on)
+           VALUES (?,?,?,?,?,?,?)`,
+        )
+        .run(t.account_id, t.category_id, t.budget_id, t.kind, t.amount_minor, t.description, t.occurred_on);
+      return { id: Number(r.lastInsertRowid), ...t };
+    } catch (e) {
+      throw new InvalidError((e as Error).message);
+    }
+  }
+
+  listTransactions(accountId = 0, limit = 100): Transaction[] {
+    const lim = limit > 0 && limit <= 500 ? limit : 100;
+    return this.db
+      .prepare(
+        `SELECT id, account_id, category_id, budget_id, kind, amount_minor, description, occurred_on
+         FROM transactions WHERE (? = 0 OR account_id = ?)
+         ORDER BY occurred_on DESC, id DESC LIMIT ?`,
+      )
+      .all(accountId, accountId, lim) as unknown as Transaction[];
+  }
+
+  // ---- budgets ----
+  budgetStatuses(): BudgetStatus[] {
+    const rows = this.db
+      .prepare(
+        `SELECT b.id, b.name, b.limit_minor, COALESCE(SUM(t.amount_minor), 0) AS spent_minor
+         FROM budgets b
+         LEFT JOIN transactions t ON t.budget_id = b.id AND t.kind IN ('expense','payment')
+              AND t.occurred_on BETWEEN b.period_start AND b.period_end
+         GROUP BY b.id ORDER BY b.period_start DESC`,
+      )
+      .all() as unknown as { id: number; name: string; limit_minor: number; spent_minor: number }[];
+    return rows.map((b) => {
+      const remaining = b.limit_minor - b.spent_minor;
+      return { ...b, remaining_minor: remaining, over: remaining < 0 };
+    });
+  }
+
+  // ---- scheduled payments ----
+  createScheduledPayment(input: Partial<ScheduledPayment>): ScheduledPayment {
+    if (!input.name || !input.amount_minor || input.amount_minor <= 0 || !input.next_due_on) {
+      throw new InvalidError("name, amount_minor, next_due_on required");
+    }
+    const p = {
+      account_id: input.account_id ?? 0,
+      category_id: input.category_id ?? null,
+      name: input.name,
+      amount_minor: input.amount_minor,
+      frequency: input.frequency ?? "monthly",
+      next_due_on: input.next_due_on,
+      remind_days_before: input.remind_days_before || 3,
+    };
+    try {
+      const r = this.db
+        .prepare(
+          `INSERT INTO scheduled_payments (account_id, category_id, name, amount_minor, frequency, next_due_on, remind_days_before)
+           VALUES (?,?,?,?,?,?,?)`,
+        )
+        .run(p.account_id, p.category_id, p.name, p.amount_minor, p.frequency, p.next_due_on, p.remind_days_before);
+      return { id: Number(r.lastInsertRowid), active: 1, ...p };
+    } catch (e) {
+      throw new InvalidError((e as Error).message);
+    }
+  }
+
+  listScheduledPayments(): ScheduledPayment[] {
+    return this.db
+      .prepare("SELECT * FROM scheduled_payments WHERE active = 1 ORDER BY next_due_on")
+      .all() as unknown as ScheduledPayment[];
+  }
+
+  /** Turn the next occurrence into a real transaction and advance the schedule (atomic). */
+  applyPayment(id: number, paidOn = today()): Transaction {
+    const p = this.db.prepare("SELECT * FROM scheduled_payments WHERE id = ?").get(id) as
+      | ScheduledPayment
+      | undefined;
+    if (!p) throw new NotFoundError("not found");
+    if (!p.active) throw new InvalidError("payment inactive");
+
+    this.db.exec("BEGIN");
+    try {
+      const t = this.createTransaction({
+        account_id: p.account_id,
+        category_id: p.category_id,
+        kind: "payment",
+        amount_minor: p.amount_minor,
+        description: p.name,
+        occurred_on: paidOn,
+      });
+      try {
+        this.db
+          .prepare("INSERT INTO payment_applications (scheduled_payment_id, transaction_id, due_on) VALUES (?,?,?)")
+          .run(p.id, t.id, p.next_due_on);
+      } catch {
+        throw new InvalidError(`already applied for ${p.next_due_on}`);
+      }
+      const [next, active] = nextDue(p.next_due_on, p.frequency);
+      this.db.prepare("UPDATE scheduled_payments SET next_due_on = ?, active = ? WHERE id = ?").run(next, active ? 1 : 0, p.id);
+      this.db.exec("COMMIT");
+      return t;
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
+  // ---- reminders ----
+  generateReminders(now = new Date()): number {
+    const r = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO reminders (scheduled_payment_id, due_on, remind_on)
+         SELECT id, next_due_on, date(next_due_on, '-' || remind_days_before || ' days')
+         FROM scheduled_payments
+         WHERE active = 1 AND date(next_due_on, '-' || remind_days_before || ' days') <= ?`,
+      )
+      .run(now.toISOString().slice(0, 10));
+    return Number(r.changes);
+  }
+
+  pendingReminders(): Reminder[] {
+    return this.db
+      .prepare(
+        `SELECT r.id, r.scheduled_payment_id, p.name, r.due_on, r.remind_on
+         FROM reminders r JOIN scheduled_payments p ON p.id = r.scheduled_payment_id
+         WHERE r.dismissed_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM payment_applications a
+                           WHERE a.scheduled_payment_id = r.scheduled_payment_id AND a.due_on = r.due_on)
+         ORDER BY r.due_on`,
+      )
+      .all() as unknown as Reminder[];
+  }
+}
+
+/** Next due date and whether the schedule stays active. Tuple return = Go's multiple returns. */
+export function nextDue(current: string, frequency: Frequency): [string, boolean] {
+  const d = new Date(`${current}T00:00:00Z`);
+  switch (frequency) {
+    case "weekly":
+      d.setUTCDate(d.getUTCDate() + 7);
+      return [d.toISOString().slice(0, 10), true];
+    case "monthly":
+      return [addMonthsClamped(d, 1), true];
+    case "yearly":
+      return [addMonthsClamped(d, 12), true];
+    default:
+      return [current, false]; // "once"
+  }
+}
+
+// Jan 31 + 1 month must be Feb 28/29, not Mar 3.
+function addMonthsClamped(d: Date, months: number): string {
+  const day = d.getUTCDate();
+  const lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months + 1, 0)).getUTCDate();
+  const r = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months, Math.min(day, lastDay)));
+  return r.toISOString().slice(0, 10);
+}

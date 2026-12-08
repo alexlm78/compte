@@ -1,0 +1,45 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { openDb } from "./db.js";
+import { Store, nextDue } from "./store.js";
+import { formatMoney, parseMoney } from "./money.js";
+
+const migrations = new URL("../../migrations", import.meta.url).pathname;
+const newStore = () => new Store(openDb(":memory:", migrations));
+
+test("money round trip", () => {
+  assert.equal(parseMoney("12.34"), 1234);
+  assert.equal(parseMoney("-1.5"), -150);
+  assert.equal(formatMoney(-150), "-1.50");
+  assert.throws(() => parseMoney("1.234"));
+  assert.throws(() => parseMoney("abc"));
+});
+
+test("account balance", () => {
+  const s = newStore();
+  const a = s.createAccount({ name: "Main", currency_code: "USD", opening_minor: 10000 });
+  s.createTransaction({ account_id: a.id, kind: "expense", amount_minor: 2500 });
+  s.createTransaction({ account_id: a.id, kind: "income", amount_minor: 500 });
+  assert.equal(s.listAccounts()[0]?.balance_minor, 8000);
+});
+
+test("apply payment advances schedule with month clamping", () => {
+  const s = newStore();
+  const a = s.createAccount({ name: "Main", currency_code: "USD" });
+  const p = s.createScheduledPayment({
+    account_id: a.id, name: "Rent", amount_minor: 90000, frequency: "monthly", next_due_on: "2026-01-31",
+  });
+  s.applyPayment(p.id, "2026-01-30");
+  assert.equal(s.listScheduledPayments()[0]?.next_due_on, "2026-02-28");
+  assert.deepEqual(nextDue("2026-03-10", "once"), ["2026-03-10", false]);
+});
+
+test("reminders are idempotent", () => {
+  const s = newStore();
+  const a = s.createAccount({ name: "Main", currency_code: "USD" });
+  s.createScheduledPayment({ account_id: a.id, name: "Netflix", amount_minor: 1500, next_due_on: "2026-03-10" });
+  const now = new Date("2026-03-08T00:00:00Z");
+  assert.equal(s.generateReminders(now), 1);
+  assert.equal(s.generateReminders(now), 0);
+  assert.equal(s.pendingReminders().length, 1);
+});

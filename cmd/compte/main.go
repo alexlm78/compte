@@ -1,0 +1,56 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/alexlm78/compte/internal/config"
+	"github.com/alexlm78/compte/internal/db"
+	"github.com/alexlm78/compte/internal/scheduler"
+	"github.com/alexlm78/compte/internal/server"
+	"github.com/alexlm78/compte/internal/store"
+	"github.com/alexlm78/compte/migrations"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg := config.Load()
+
+	database, err := db.Open(cfg.DBPath, migrations.FS)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	st := store.New(database)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go scheduler.Run(ctx, st, time.Hour)
+
+	srv := &http.Server{Addr: cfg.Addr, Handler: server.New(st), ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		srv.Shutdown(shutdown)
+	}()
+
+	slog.Info("compte listening", "addr", cfg.Addr, "db", cfg.DBPath)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
