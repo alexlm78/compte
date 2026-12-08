@@ -37,6 +37,10 @@ async function api(method, url, body) {
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (res.status === 401) {
+    location.replace("/login.html");
+    throw new Error("Sesión expirada");
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
   return data;
@@ -182,5 +186,17 @@ $("scheduled").addEventListener("click", async (ev) => {
   }
 });
 
+// ---------- session ----------
+$("logout").addEventListener("click", async () => {
+  try {
+    await api("POST", "/api/logout", {});
+  } catch { /* already logged out */ }
+  location.replace("/login.html");
+});
+
 // ---------- boot ----------
-loadCurrencies().then(refresh).catch((e) => toast(e.message, true));
+api("GET", "/api/me")
+  .then((u) => { $("user-email").textContent = u.email; })
+  .then(loadCurrencies)
+  .then(refresh)
+  .catch((e) => toast(e.message, true));

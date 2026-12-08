@@ -12,7 +12,10 @@ npm test           # node:test via tsx
 npm run typecheck  # tsc --noEmit
 ```
 
-Env: `COMPTE_PORT` (default 8081), `COMPTE_DB` (default `compte-ts.db`).
+Env: `COMPTE_PORT` (default 8081), `COMPTE_DB` (default `compte-ts.db`), `COMPTE_SECURE_COOKIE=1` (HTTPS).
+
+Auth works like the Go version (`src/auth.ts`, middleware in `src/server.ts`): bcrypt via `bcryptjs`,
+session cookie, login throttle, CSRF guard. Same seeded user from `../migrations/0001_init.sql`.
 
 ## Go → TypeScript cheat sheet
 

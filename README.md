@@ -35,13 +35,30 @@ make test
 make build   # bin/compte, single static binary
 ```
 
-Env: `COMPTE_ADDR` (default `:8080`), `COMPTE_DB` (default `compte.db`).
+Env: `COMPTE_ADDR` (default `:8080`), `COMPTE_DB` (default `compte.db`),
+`COMPTE_SECURE_COOKIE=1` (set when serving over HTTPS).
+
+## Authentication
+
+All `/api/*` routes except `/api/login` require a session. The UI redirects to `/login.html`.
+
+- Sessions: random 256-bit token in an `HttpOnly`, `SameSite=Lax` cookie (`compte_session`, 14 days).
+  Only the SHA-256 of the token is stored in SQLite, so a leaked DB can't be replayed.
+- Passwords: bcrypt (cost 12). The initial user `alejandro@kreaker.dev` is seeded by
+  `migrations/0001_init.sql` **as a hash**, never plaintext. Change the password after first login.
+- Login is throttled (5 failures per email+IP per 15 min), uses one error message for unknown
+  email and wrong password, and equalizes timing between both cases.
+- State-changing requests must be `application/json` and same-origin (CSRF guard).
+- If you already have a `compte.db` from before auth, delete it (the seed lives in the initial migration).
 
 ## API
 
 | Method | Path | |
 |---|---|---|
-| GET | `/healthz` | |
+| GET | `/healthz` | public |
+| POST | `/api/login` | public; `{email, password}` sets the session cookie |
+| POST | `/api/logout` | |
+| GET | `/api/me` | current user |
 | GET/POST | `/api/accounts` | balance = opening + income − expenses/payments |
 | GET/POST | `/api/transactions` | `?account_id=&limit=` |
 | GET | `/api/budgets` | spent vs limit per budget period |

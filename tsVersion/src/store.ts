@@ -55,6 +55,15 @@ export interface BudgetStatus {
   over: boolean;
 }
 
+export interface User {
+  id: number;
+  email: string;
+  password_hash: string;
+}
+
+// RFC3339 UTC without milliseconds, to compare as text like the Go version does.
+const isoSeconds = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
+
 // Custom error class: the HTTP layer maps it to 400 (Go used errors.Is(ErrInvalid)).
 export class InvalidError extends Error {}
 export class NotFoundError extends Error {}
@@ -63,6 +72,36 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 export class Store {
   constructor(private readonly db: DB) {}
+
+  // ---- users & sessions ----
+  userByEmail(email: string): User | undefined {
+    return this.db.prepare("SELECT id, email, password_hash FROM users WHERE email = ?").get(email) as
+      | User
+      | undefined;
+  }
+
+  createSession(userId: number, tokenHash: string, expires: Date): void {
+    this.db
+      .prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)")
+      .run(tokenHash, userId, isoSeconds(expires));
+  }
+
+  userBySession(tokenHash: string, now = new Date()): User | undefined {
+    return this.db
+      .prepare(
+        `SELECT u.id, u.email, u.password_hash FROM sessions s JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ? AND s.expires_at > ?`,
+      )
+      .get(tokenHash, isoSeconds(now)) as User | undefined;
+  }
+
+  deleteSession(tokenHash: string): void {
+    this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+  }
+
+  purgeExpiredSessions(now = new Date()): void {
+    this.db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(isoSeconds(now));
+  }
 
   // ---- currencies ----
   listCurrencies(): { code: string; name: string; minor_unit: number }[] {

@@ -40,7 +40,7 @@ func run() error {
 
 	go scheduler.Run(ctx, st, time.Hour)
 
-	srv := &http.Server{Addr: cfg.Addr, Handler: server.New(st), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: cfg.Addr, Handler: server.New(st, server.Options{SecureCookie: cfg.SecureCookie}), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)

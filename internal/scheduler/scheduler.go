@@ -17,6 +17,9 @@ func Run(ctx context.Context, s *store.Store, interval time.Duration) {
 			slog.Error("generate reminders", "err", err)
 			return
 		}
+		if err := s.PurgeExpiredSessions(time.Now()); err != nil {
+			slog.Error("purge sessions", "err", err)
+		}
 		if n > 0 {
 			slog.Info("reminders created", "count", n)
 		}

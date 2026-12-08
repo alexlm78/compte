@@ -13,13 +13,14 @@ const store = new Store(db);
 
 // Reminder scheduler: hourly, like scheduler.Run in Go.
 const tick = () => {
+  store.purgeExpiredSessions();
   const n = store.generateReminders();
   if (n > 0) console.log(`reminders created: ${n}`);
 };
 tick();
 const timer = setInterval(tick, 60 * 60 * 1000);
 
-const server = serve({ fetch: createApp(store).fetch, port }, (info) =>
+const server = serve({ fetch: createApp(store, { secureCookie: env["COMPTE_SECURE_COOKIE"] === "1" }).fetch, port }, (info) =>
   console.log(`compte-ts listening on :${info.port} (db: ${dbPath})`),
 );
 

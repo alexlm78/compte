@@ -7,36 +7,57 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
+	"github.com/alexlm78/compte/internal/auth"
 	"github.com/alexlm78/compte/internal/store"
 	"github.com/alexlm78/compte/web"
 )
 
-type Server struct{ store *store.Store }
+type Server struct {
+	store        *store.Store
+	throttle     *auth.Throttle
+	secureCookie bool
+}
 
-func New(s *store.Store) http.Handler {
-	srv := &Server{store: s}
+// Options configures the server.
+type Options struct {
+	SecureCookie bool // set the Secure flag on the session cookie (use behind HTTPS)
+}
+
+func New(s *store.Store, opts Options) http.Handler {
+	srv := &Server{store: s, throttle: auth.NewThrottle(5, 15*time.Minute), secureCookie: opts.SecureCookie}
 	mux := http.NewServeMux()
 
+	// protected registers a route that requires a valid session.
+	protected := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, srv.requireAuth(h)) }
+
+	// public
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("GET /api/currencies", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/login", srv.login)
+
+	// authenticated
+	protected("POST /api/logout", srv.logout)
+	protected("GET /api/me", srv.me)
+	protected("GET /api/currencies", func(w http.ResponseWriter, r *http.Request) {
 		v, err := srv.store.ListCurrencies()
 		respond(w, v, err, http.StatusOK)
 	})
-	mux.HandleFunc("GET /api/accounts", srv.listAccounts)
-	mux.HandleFunc("POST /api/accounts", srv.createAccount)
-	mux.HandleFunc("GET /api/transactions", srv.listTransactions)
-	mux.HandleFunc("POST /api/transactions", srv.createTransaction)
-	mux.HandleFunc("GET /api/budgets", srv.listBudgets)
-	mux.HandleFunc("GET /api/scheduled-payments", srv.listScheduled)
-	mux.HandleFunc("POST /api/scheduled-payments", srv.createScheduled)
-	mux.HandleFunc("POST /api/scheduled-payments/{id}/apply", srv.applyScheduled)
-	mux.HandleFunc("GET /api/reminders", srv.listReminders)
+	protected("GET /api/accounts", srv.listAccounts)
+	protected("POST /api/accounts", srv.createAccount)
+	protected("GET /api/transactions", srv.listTransactions)
+	protected("POST /api/transactions", srv.createTransaction)
+	protected("GET /api/budgets", srv.listBudgets)
+	protected("GET /api/scheduled-payments", srv.listScheduled)
+	protected("POST /api/scheduled-payments", srv.createScheduled)
+	protected("POST /api/scheduled-payments/{id}/apply", srv.applyScheduled)
+	protected("GET /api/reminders", srv.listReminders)
 
+	// Static files are public (no data); the JS redirects to /login.html on 401.
 	mux.Handle("/", http.FileServerFS(web.Static))
-	return logging(mux)
+	return logging(csrfGuard(securityHeaders(mux)))
 }
 
 func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {

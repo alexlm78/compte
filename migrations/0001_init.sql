@@ -84,3 +84,25 @@ CREATE TABLE reminders (
     dismissed_at         TEXT,
     UNIQUE (scheduled_payment_id, due_on)
 );
+
+-- ---------- authentication ----------
+
+CREATE TABLE users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,          -- bcrypt, never plaintext
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+-- Only the SHA-256 of the session token is stored; the raw token lives in the cookie.
+CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,             -- RFC3339 UTC
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX idx_sessions_user ON sessions(user_id);
+
+-- Initial user (bcrypt cost 12). Change the password after first login.
+INSERT INTO users (email, password_hash) VALUES
+    ('alejandro@kreaker.dev', '$2b$12$dyJ0znnEiCBqq2t8EWQDDeV4EP17ri7zNIDOzS7sC7zPFWagGvEXa');

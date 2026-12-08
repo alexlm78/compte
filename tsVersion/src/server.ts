@@ -1,12 +1,59 @@
 // HTTP layer with Hono (similar spirit to Go's net/http ServeMux).
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import { logger } from "hono/logger";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { getConnInfo } from "@hono/node-server/conninfo";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { InvalidError, NotFoundError, type Store } from "./store.js";
+import { InvalidError, NotFoundError, type Store, type User } from "./store.js";
+import { SESSION_TTL_MS, Throttle, burnTime, checkPassword, hashToken, newToken } from "./auth.js";
 
-export function createApp(store: Store): Hono {
-  const app = new Hono();
+const COOKIE = "compte_session";
+
+// Typed context variables: `c.get("user")` is a User (like Go's context.Value).
+type Env = { Variables: { user: User } };
+
+export interface AppOptions {
+  secureCookie?: boolean;
+}
+
+export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
+  const app = new Hono<Env>();
+  const throttle = new Throttle(5, 15 * 60 * 1000);
+  const cookieOpts = {
+    path: "/",
+    httpOnly: true,
+    secure: opts.secureCookie ?? false,
+    sameSite: "Lax" as const,
+  };
+
   app.use(logger());
+
+  // Security headers.
+  app.use(async (c, next) => {
+    await next();
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("X-Frame-Options", "DENY");
+    c.header("Referrer-Policy", "same-origin");
+    c.header(
+      "Content-Security-Policy",
+      "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'",
+    );
+    if (c.req.path.startsWith("/api/")) c.header("Cache-Control", "no-store");
+  });
+
+  // CSRF guard: same-origin + JSON bodies for state-changing requests.
+  app.use(async (c, next) => {
+    if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method)) {
+      const origin = c.req.header("Origin");
+      if (origin && new URL(origin).host !== c.req.header("Host")) {
+        return c.json({ error: "origin not allowed" }, 403);
+      }
+      if (!(c.req.header("Content-Type") ?? "").startsWith("application/json")) {
+        return c.json({ error: "content-type must be application/json" }, 415);
+      }
+    }
+    await next();
+  });
 
   // Central error handler: replaces Go's respond() switch on errors.Is.
   app.onError((err, c) => {
@@ -16,7 +63,61 @@ export function createApp(store: Store): Hono {
     return c.json({ error: "internal error" }, 500);
   });
 
+  // Middleware that requires a live session (Go: requireAuth).
+  const requireAuth: MiddlewareHandler<Env> = async (c, next) => {
+    const token = getCookie(c, COOKIE);
+    const user = token ? store.userBySession(hashToken(token)) : undefined;
+    if (!user) {
+      if (token) deleteCookie(c, COOKIE, cookieOpts);
+      return c.json({ error: "unauthorized" }, 401);
+    }
+    c.set("user", user);
+    await next();
+  };
+
+  // ---- public ----
   app.get("/healthz", (c) => c.json({ status: "ok" }));
+
+  app.post("/api/login", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { email?: string; password?: string };
+    const email = (body.email ?? "").trim().toLowerCase();
+    const password = body.password ?? "";
+    const ip = getConnInfo(c).remote.address ?? "unknown";
+    const key = `${email}|${ip}`;
+
+    if (throttle.blocked(key)) {
+      c.header("Retry-After", "900");
+      return c.json({ error: "demasiados intentos, espera unos minutos" }, 429);
+    }
+
+    const user = store.userByEmail(email);
+    if (!user) await burnTime(password);
+    if (!user || !(await checkPassword(user.password_hash, password))) {
+      throttle.fail(key);
+      return c.json({ error: "correo o contraseña incorrectos" }, 401); // same message either way
+    }
+    throttle.reset(key);
+
+    const { token, hash } = newToken();
+    const expires = new Date(Date.now() + SESSION_TTL_MS);
+    store.createSession(user.id, hash, expires);
+    setCookie(c, COOKIE, token, { ...cookieOpts, expires });
+    return c.json({ id: user.id, email: user.email });
+  });
+
+  // ---- authenticated ----
+  app.use("/api/*", async (c, next) => (c.req.path === "/api/login" ? next() : requireAuth(c, next)));
+
+  app.post("/api/logout", (c) => {
+    const token = getCookie(c, COOKIE);
+    if (token) store.deleteSession(hashToken(token));
+    deleteCookie(c, COOKIE, cookieOpts);
+    return c.json({ status: "ok" });
+  });
+  app.get("/api/me", (c) => {
+    const { id, email } = c.get("user");
+    return c.json({ id, email });
+  });
 
   app.get("/api/currencies", (c) => c.json(store.listCurrencies()));
   app.get("/api/accounts", (c) => c.json(store.listAccounts()));
@@ -40,7 +141,7 @@ export function createApp(store: Store): Hono {
 
   app.get("/api/reminders", (c) => c.json(store.pendingReminders()));
 
-  // Reuse the same static UI as the Go version.
+  // Static UI shared with the Go version (public; JS redirects to /login.html on 401).
   app.use("/*", serveStatic({ root: "../web/static" }));
   return app;
 }

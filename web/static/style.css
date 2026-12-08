@@ -39,6 +39,14 @@ button:disabled { opacity: .6; cursor: progress; }
 .form button[type=submit] { align-self: end; }
 button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); padding: 4px 12px; }
 
+.bar { justify-content: space-between; }
+.user { display: flex; align-items: center; gap: 12px; font-size: .875rem; }
+
+.login { min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 24px; padding: 16px; }
+.login-card { width: min(360px, 100%); display: grid; gap: 12px; }
+.login-card label { display: grid; gap: 4px; font-size: .8125rem; font-weight: 500; color: var(--text2); }
+.error { margin: 0; color: var(--danger); font-size: .875rem; }
+
 .toast { position: fixed; right: 16px; bottom: 16px; max-width: 320px; padding: 10px 14px;
          border-radius: 8px; background: var(--primary); color: var(--on-primary); font-size: .875rem; }
 .toast.error { background: var(--danger); color: #fff; }
