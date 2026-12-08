@@ -41,6 +41,7 @@ func New(s *store.Store, opts Options) http.Handler {
 	// authenticated
 	protected("POST /api/logout", srv.logout)
 	protected("GET /api/me", srv.me)
+	protected("POST /api/password", srv.changePassword)
 	protected("GET /api/currencies", func(w http.ResponseWriter, r *http.Request) {
 		v, err := srv.store.ListCurrencies()
 		respond(w, v, err, http.StatusOK)

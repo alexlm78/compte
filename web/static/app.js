@@ -281,6 +281,15 @@ $("scheduled").addEventListener("click", async (ev) => {
   }
 });
 
+onSubmit("form-password", async (f) => {
+  if (f.new_password !== f.confirm_password) throw new Error("Las contraseñas nuevas no coinciden");
+  await api("POST", "/api/password", {
+    current_password: f.current_password, new_password: f.new_password,
+  });
+  $("security").open = false;
+  toast("Contraseña actualizada");
+});
+
 // ---------- session ----------
 $("logout").addEventListener("click", async () => {
   try {

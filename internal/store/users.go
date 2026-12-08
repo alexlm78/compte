@@ -41,6 +41,23 @@ func (s *Store) UserBySession(tokenHash string, now time.Time) (User, error) {
 	return u, err
 }
 
+// ChangePassword stores a new hash and revokes every session of the user
+// except keepTokenHash (the one making the change), atomically.
+func (s *Store) ChangePassword(userID int64, newHash, keepTokenHash string) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, newHash, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, userID, keepTokenHash); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) DeleteSession(tokenHash string) error {
 	_, err := s.DB.Exec(`DELETE FROM sessions WHERE token_hash = ?`, tokenHash)
 	return err

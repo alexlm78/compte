@@ -5,7 +5,9 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { InvalidError, NotFoundError, type Store, type User } from "./store.js";
-import { SESSION_TTL_MS, Throttle, burnTime, checkPassword, hashToken, newToken } from "./auth.js";
+import {
+  SESSION_TTL_MS, Throttle, burnTime, checkPassword, hashPassword, hashToken, newToken, validateNewPassword,
+} from "./auth.js";
 
 const COOKIE = "compte_session";
 
@@ -114,6 +116,31 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
     deleteCookie(c, COOKIE, cookieOpts);
     return c.json({ status: "ok" });
   });
+  app.post("/api/password", async (c) => {
+    const user = c.get("user");
+    const body = (await c.req.json().catch(() => ({}))) as { current_password?: string; new_password?: string };
+    const current = body.current_password ?? "";
+    const next = body.new_password ?? "";
+    const key = `pw|${user.id}`;
+
+    if (throttle.blocked(key)) {
+      c.header("Retry-After", "900");
+      return c.json({ error: "demasiados intentos, espera unos minutos" }, 429);
+    }
+    // 403 (not 401): the session is valid; 401 would make the UI log out.
+    if (!(await checkPassword(user.password_hash, current))) {
+      throttle.fail(key);
+      return c.json({ error: "la contraseña actual es incorrecta" }, 403);
+    }
+    throttle.reset(key);
+
+    const problem = validateNewPassword(next, current, user.email);
+    if (problem) return c.json({ error: problem }, 400);
+
+    store.changePassword(user.id, await hashPassword(next), hashToken(getCookie(c, COOKIE)!));
+    return c.json({ status: "ok" });
+  });
+
   app.get("/api/me", (c) => {
     const { id, email } = c.get("user");
     return c.json({ id, email });

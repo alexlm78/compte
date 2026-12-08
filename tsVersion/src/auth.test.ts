@@ -78,6 +78,36 @@ test("CSRF guard", async () => {
   assert.equal(cross.status, 403);
 });
 
+test("change password: validation, revokes other sessions, old password dead", async () => {
+  const { app } = await setup();
+  const c1 = (await login(app)).headers.get("set-cookie")!.split(";")[0]!;
+  const c2 = (await login(app)).headers.get("set-cookie")!.split(";")[0]!;
+  const change = (current: string, next: string) =>
+    post(app, "/api/password", { current_password: current, new_password: next }, { ...json, Cookie: c1 });
+
+  assert.equal((await change("wrong-current", "a-brand-new-pass-1")).status, 403);
+  assert.equal((await change(PASS, "short1")).status, 400);
+  assert.equal((await change(PASS, PASS)).status, 400);
+  assert.equal((await change(PASS, EMAIL)).status, 400);
+  assert.equal((await change(PASS, "a-brand-new-pass-1")).status, 200);
+
+  assert.equal((await app.request("/api/me", { headers: { Cookie: c1 } })).status, 200);
+  assert.equal((await app.request("/api/me", { headers: { Cookie: c2 } })).status, 401);
+  assert.equal((await login(app, PASS)).status, 401);
+  assert.equal((await login(app, "a-brand-new-pass-1")).status, 200);
+});
+
+test("change password requires auth and throttles failures", async () => {
+  const { app } = await setup();
+  assert.equal((await post(app, "/api/password", { current_password: "x", new_password: "yyyyyyyyyyyy" })).status, 401);
+  const c = (await login(app)).headers.get("set-cookie")!.split(";")[0]!;
+  const bad = () =>
+    post(app, "/api/password", { current_password: "bad", new_password: "yyyyyyyyyyyy" }, { ...json, Cookie: c });
+  for (let i = 0; i < 5; i++) await bad();
+  const res = await post(app, "/api/password", { current_password: PASS, new_password: "another-good-pass" }, { ...json, Cookie: c });
+  assert.equal(res.status, 429);
+});
+
 test("token and throttle helpers", () => {
   const { token, hash } = newToken();
   assert.equal(hashToken(token), hash);

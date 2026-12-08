@@ -109,6 +109,19 @@ export class Store {
       .get(tokenHash, isoSeconds(now)) as User | undefined;
   }
 
+  /** New hash + revoke every session of the user except `keepTokenHash`, atomically. */
+  changePassword(userId: number, newHash: string, keepTokenHash: string): void {
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(newHash, userId);
+      this.db.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?").run(userId, keepTokenHash);
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
   deleteSession(tokenHash: string): void {
     this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
   }

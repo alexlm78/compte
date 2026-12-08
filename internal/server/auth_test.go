@@ -140,6 +140,58 @@ func TestCSRFGuard(t *testing.T) {
 	}
 }
 
+func TestChangePassword(t *testing.T) {
+	h := newTestServer(t)
+	c1 := login(t, h)
+	c2 := login(t, h) // a second session that must be revoked
+
+	change := func(cur, next string) *httptest.ResponseRecorder {
+		return do(h, "POST", "/api/password", `{"current_password":"`+cur+`","new_password":"`+next+`"}`, c1)
+	}
+	if rec := change("wrong-current", "a-brand-new-pass-1"); rec.Code != 403 {
+		t.Fatalf("wrong current = %d, want 403", rec.Code)
+	}
+	for name, next := range map[string]string{"short": "short1", "same": testPass, "email": testEmail} {
+		if rec := change(testPass, next); rec.Code != 400 {
+			t.Fatalf("%s: got %d %s, want 400", name, rec.Code, rec.Body)
+		}
+	}
+	const newPass = "a-brand-new-pass-1"
+	if rec := change(testPass, newPass); rec.Code != 200 {
+		t.Fatalf("change = %d %s", rec.Code, rec.Body)
+	}
+
+	// Current session survives, other sessions are revoked.
+	if rec := do(h, "GET", "/api/me", "", c1); rec.Code != 200 {
+		t.Fatalf("current session = %d, want 200", rec.Code)
+	}
+	if rec := do(h, "GET", "/api/me", "", c2); rec.Code != 401 {
+		t.Fatalf("other session = %d, want 401", rec.Code)
+	}
+	// Old password is dead, new one works.
+	if rec := do(h, "POST", "/api/login", `{"email":"`+testEmail+`","password":"`+testPass+`"}`); rec.Code != 401 {
+		t.Fatalf("old password login = %d, want 401", rec.Code)
+	}
+	if rec := do(h, "POST", "/api/login", `{"email":"`+testEmail+`","password":"`+newPass+`"}`); rec.Code != 200 {
+		t.Fatalf("new password login = %d, want 200", rec.Code)
+	}
+}
+
+func TestChangePasswordRequiresAuthAndThrottles(t *testing.T) {
+	h := newTestServer(t)
+	if rec := do(h, "POST", "/api/password", `{"current_password":"x","new_password":"yyyyyyyyyyyy"}`); rec.Code != 401 {
+		t.Fatalf("unauthenticated = %d, want 401", rec.Code)
+	}
+	c := login(t, h)
+	for i := 0; i < 5; i++ {
+		do(h, "POST", "/api/password", `{"current_password":"bad","new_password":"yyyyyyyyyyyy"}`, c)
+	}
+	rec := do(h, "POST", "/api/password", `{"current_password":"`+testPass+`","new_password":"another-good-pass"}`, c)
+	if rec.Code != 429 {
+		t.Fatalf("expected 429 after repeated failures, got %d", rec.Code)
+	}
+}
+
 func TestSeededUserExists(t *testing.T) {
 	d, err := db.Open(":memory:", migrations.FS)
 	if err != nil {

@@ -6,6 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +23,27 @@ const (
 func HashPassword(pw string) (string, error) {
 	b, err := bcrypt.GenerateFromPassword([]byte(pw), bcryptCost)
 	return string(b), err
+}
+
+const (
+	MinPasswordLen = 10
+	MaxPasswordLen = 72 // bcrypt ignores/rejects anything beyond 72 bytes
+)
+
+// ValidateNewPassword enforces the password policy. current and email are
+// used to reject trivially related choices.
+func ValidateNewPassword(newPw, current, email string) error {
+	switch {
+	case len(newPw) < MinPasswordLen:
+		return fmt.Errorf("la contraseña debe tener al menos %d caracteres", MinPasswordLen)
+	case len(newPw) > MaxPasswordLen:
+		return fmt.Errorf("la contraseña no puede superar %d bytes", MaxPasswordLen)
+	case newPw == current:
+		return errors.New("la nueva contraseña debe ser distinta de la actual")
+	case strings.EqualFold(newPw, email):
+		return errors.New("la contraseña no puede ser tu correo")
+	}
+	return nil
 }
 
 func CheckPassword(hash, pw string) bool {

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -93,6 +94,49 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.DeleteSession(auth.HashToken(c.Value))
 	}
 	s.clearCookie(w)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// changePassword verifies the current password (throttled per user), applies
+// the password policy, stores the new hash and revokes all other sessions.
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Current string `json:"current_password"`
+		New     string `json:"new_password"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	u := r.Context().Value(ctxKey{}).(store.User)
+	key := "pw|" + strconv.FormatInt(u.ID, 10)
+
+	if s.throttle.Blocked(key) {
+		w.Header().Set("Retry-After", "900")
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "demasiados intentos, espera unos minutos"})
+		return
+	}
+	// 403 (not 401): the session is valid; 401 would make the UI log out.
+	if !auth.CheckPassword(u.PasswordHash, in.Current) {
+		s.throttle.Fail(key)
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "la contraseña actual es incorrecta"})
+		return
+	}
+	s.throttle.Reset(key)
+
+	if err := auth.ValidateNewPassword(in.New, in.Current, u.Email); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	hash, err := auth.HashPassword(in.New)
+	if err != nil {
+		respond(w, nil, err, 0)
+		return
+	}
+	c, _ := r.Cookie(cookieName) // present: requireAuth already validated it
+	if err := s.store.ChangePassword(u.ID, hash, auth.HashToken(c.Value)); err != nil {
+		respond(w, nil, err, 0)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
