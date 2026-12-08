@@ -58,8 +58,39 @@
           </label>
           <label>Monto <input name="amount" inputmode="decimal" placeholder="0.00" required></label>
           <label>Fecha <input name="occurred_on" type="date"></label>
+          <label>Categoría <select name="category_id" class="category-select"></select></label>
+          <label>Presupuesto <select name="budget_id" class="budget-select"></select></label>
           <label>Descripción <input name="description" maxlength="200"></label>
           <button type="submit">Registrar</button>
+        </form>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2>Presupuestos</h2>
+      <ul id="budgets"><li class="muted">Cargando…</li></ul>
+      <details>
+        <summary>Nuevo presupuesto</summary>
+        <form id="form-budget" class="form">
+          <label>Nombre <input name="name" required maxlength="80"></label>
+          <label>Categoría <select name="category_id" class="category-select"></select></label>
+          <label>Moneda <select name="currency_code" class="currencies" required></select></label>
+          <label>Límite <input name="limit" inputmode="decimal" placeholder="0.00" required></label>
+          <label>Desde <input name="period_start" type="date" required></label>
+          <label>Hasta <input name="period_end" type="date" required></label>
+          <button type="submit">Crear presupuesto</button>
+        </form>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2>Categorías</h2>
+      <ul id="categories"><li class="muted">Cargando…</li></ul>
+      <details>
+        <summary>Nueva categoría</summary>
+        <form id="form-category" class="form">
+          <label>Nombre <input name="name" required maxlength="60"></label>
+          <button type="submit">Crear categoría</button>
         </form>
       </details>
     </section>

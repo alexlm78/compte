@@ -39,6 +39,17 @@ button:disabled { opacity: .6; cursor: progress; }
 .form button[type=submit] { align-self: end; }
 button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); padding: 4px 12px; }
 
+li.stack { display: grid; gap: 6px; }
+li.stack .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+progress { width: 100%; height: 8px; border: 0; border-radius: 4px; overflow: hidden;
+           background: var(--border); accent-color: var(--accent); }
+progress::-webkit-progress-bar { background: var(--border); }
+progress::-webkit-progress-value { background: var(--accent); }
+progress::-moz-progress-bar { background: var(--accent); }
+progress.over::-webkit-progress-value { background: var(--danger); }
+progress.over::-moz-progress-bar { background: var(--danger); }
+progress.over { accent-color: var(--danger); }
+button.danger { background: transparent; color: var(--danger); border: 1px solid var(--border); padding: 2px 10px; }
 .bar { justify-content: space-between; }
 .user { display: flex; align-items: center; gap: 12px; font-size: .875rem; }
 

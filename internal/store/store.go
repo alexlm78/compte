@@ -110,6 +110,19 @@ type Transaction struct {
 }
 
 func (s *Store) CreateTransaction(t Transaction) (Transaction, error) {
+	// A transaction linked to a budget must use the same currency as that budget.
+	if t.BudgetID != nil {
+		var accCur, budCur string
+		err := s.DB.QueryRow(`SELECT a.currency_code, b.currency_code
+			FROM accounts a, budgets b WHERE a.id = ? AND b.id = ?`, t.AccountID, *t.BudgetID).
+			Scan(&accCur, &budCur)
+		if err != nil {
+			return t, fmt.Errorf("%w: unknown account or budget", ErrInvalid)
+		}
+		if accCur != budCur {
+			return t, fmt.Errorf("%w: account currency %s differs from budget currency %s", ErrInvalid, accCur, budCur)
+		}
+	}
 	return createTransaction(s.DB, t)
 }
 
@@ -161,39 +174,4 @@ func (s *Store) ListTransactions(accountID int64, limit int) ([]Transaction, err
 
 // ---------- budgets ----------
 
-type BudgetStatus struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	LimitMinor   int64  `json:"limit_minor"`
-	SpentMinor   int64  `json:"spent_minor"`
-	RemainingMin int64  `json:"remaining_minor"`
-	Over         bool   `json:"over"`
-}
-
-// BudgetStatuses validates spending against each budget: expenses/payments
-// linked to the budget (budget_id) inside its period.
-func (s *Store) BudgetStatuses() ([]BudgetStatus, error) {
-	rows, err := s.DB.Query(`
-		SELECT b.id, b.name, b.limit_minor,
-		       COALESCE(SUM(t.amount_minor), 0)
-		FROM budgets b
-		LEFT JOIN transactions t ON t.budget_id = b.id
-		     AND t.kind IN ('expense','payment')
-		     AND t.occurred_on BETWEEN b.period_start AND b.period_end
-		GROUP BY b.id ORDER BY b.period_start DESC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []BudgetStatus{}
-	for rows.Next() {
-		var b BudgetStatus
-		if err := rows.Scan(&b.ID, &b.Name, &b.LimitMinor, &b.SpentMinor); err != nil {
-			return nil, err
-		}
-		b.RemainingMin = b.LimitMinor - b.SpentMinor
-		b.Over = b.RemainingMin < 0
-		out = append(out, b)
-	}
-	return out, rows.Err()
-}
+// Budget CRUD and status live in budgets.go.

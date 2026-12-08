@@ -61,7 +61,10 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 | GET | `/api/me` | current user |
 | GET/POST | `/api/accounts` | balance = opening + income − expenses/payments |
 | GET/POST | `/api/transactions` | `?account_id=&limit=` |
-| GET | `/api/budgets` | spent vs limit per budget period |
+| GET/POST | `/api/categories` | unique name (case-insensitive) |
+| DELETE | `/api/categories/{id}` | 400 if still referenced |
+| GET/POST | `/api/budgets` | GET returns spent/remaining/over per period |
+| DELETE | `/api/budgets/{id}` | unlinks its transactions, keeps them |
 | GET/POST | `/api/scheduled-payments` | |
 | POST | `/api/scheduled-payments/{id}/apply` | pay the next occurrence, advance schedule |
 | GET | `/api/reminders` | pending reminders |

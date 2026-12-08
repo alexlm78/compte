@@ -46,10 +46,24 @@ export interface Reminder {
   remind_on: string;
 }
 
-export interface BudgetStatus {
+export interface Category {
   id: number;
   name: string;
+}
+
+export interface Budget {
+  id: number;
+  name: string;
+  category_id: number | null;
+  currency_code: string;
   limit_minor: number;
+  period_start: string;
+  period_end: string;
+}
+
+// `extends` = Go's struct embedding (BudgetStatus embeds Budget).
+export interface BudgetStatus extends Budget {
+  category_name: string | null;
   spent_minor: number;
   remaining_minor: number;
   over: boolean;
@@ -147,6 +161,19 @@ export class Store {
   // ---- transactions ----
   createTransaction(input: Partial<Transaction>): Transaction {
     if (!input.amount_minor || input.amount_minor <= 0) throw new InvalidError("amount_minor must be > 0");
+    // A transaction linked to a budget must use the same currency as that budget.
+    if (input.budget_id != null) {
+      const row = this.db
+        .prepare(
+          `SELECT a.currency_code AS acc, b.currency_code AS bud
+           FROM accounts a, budgets b WHERE a.id = ? AND b.id = ?`,
+        )
+        .get(input.account_id ?? 0, input.budget_id) as { acc: string; bud: string } | undefined;
+      if (!row) throw new InvalidError("unknown account or budget");
+      if (row.acc !== row.bud) {
+        throw new InvalidError(`account currency ${row.acc} differs from budget currency ${row.bud}`);
+      }
+    }
     const t = {
       account_id: input.account_id ?? 0,
       category_id: input.category_id ?? null,
@@ -180,17 +207,88 @@ export class Store {
       .all(accountId, accountId, lim) as unknown as Transaction[];
   }
 
+  // ---- categories ----
+  listCategories(): Category[] {
+    return this.db.prepare("SELECT id, name FROM categories ORDER BY name COLLATE NOCASE").all() as unknown as Category[];
+  }
+
+  createCategory(input: Partial<Category>): Category {
+    const name = (input.name ?? "").trim();
+    if (!name || name.length > 60) throw new InvalidError("name required (max 60 chars)");
+    // The table's UNIQUE is case-sensitive; enforce case-insensitive uniqueness here.
+    if (this.db.prepare("SELECT 1 FROM categories WHERE name = ? COLLATE NOCASE").get(name)) {
+      throw new InvalidError(`category "${name}" already exists`);
+    }
+    const r = this.db.prepare("INSERT INTO categories (name) VALUES (?)").run(name);
+    return { id: Number(r.lastInsertRowid), name };
+  }
+
+  /** Refuses to delete a category that is still referenced. */
+  deleteCategory(id: number): void {
+    const row = this.db
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM transactions WHERE category_id = ?)
+              + (SELECT COUNT(*) FROM budgets WHERE category_id = ?)
+              + (SELECT COUNT(*) FROM scheduled_payments WHERE category_id = ?) AS used`,
+      )
+      .get(id, id, id) as { used: number };
+    if (row.used > 0) throw new InvalidError(`category is in use (${row.used} references)`);
+    const r = this.db.prepare("DELETE FROM categories WHERE id = ?").run(id);
+    if (r.changes === 0) throw new NotFoundError("not found");
+  }
+
   // ---- budgets ----
+  createBudget(input: Partial<Budget>): Budget {
+    const name = (input.name ?? "").trim();
+    if (!name || !input.currency_code) throw new InvalidError("name and currency_code required");
+    const limit = input.limit_minor ?? 0;
+    if (limit < 0) throw new InvalidError("limit_minor must be >= 0");
+    const { period_start: start, period_end: end } = input;
+    const valid = (d?: string) => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d));
+    if (!valid(start) || !valid(end)) throw new InvalidError("period_start and period_end must be YYYY-MM-DD");
+    if (end! < start!) throw new InvalidError("period_end must not be before period_start");
+    try {
+      const r = this.db
+        .prepare(
+          `INSERT INTO budgets (name, category_id, currency_code, limit_minor, period_start, period_end)
+           VALUES (?,?,?,?,?,?)`,
+        )
+        .run(name, input.category_id ?? null, input.currency_code, limit, start!, end!);
+      return {
+        id: Number(r.lastInsertRowid), name, category_id: input.category_id ?? null,
+        currency_code: input.currency_code, limit_minor: limit, period_start: start!, period_end: end!,
+      };
+    } catch (e) {
+      throw new InvalidError((e as Error).message);
+    }
+  }
+
+  /** Unlinks its transactions (budget_id = NULL) and removes it, atomically. */
+  deleteBudget(id: number): void {
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare("UPDATE transactions SET budget_id = NULL WHERE budget_id = ?").run(id);
+      const r = this.db.prepare("DELETE FROM budgets WHERE id = ?").run(id);
+      if (r.changes === 0) throw new NotFoundError("not found");
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
   budgetStatuses(): BudgetStatus[] {
     const rows = this.db
       .prepare(
-        `SELECT b.id, b.name, b.limit_minor, COALESCE(SUM(t.amount_minor), 0) AS spent_minor
+        `SELECT b.id, b.name, b.category_id, c.name AS category_name, b.currency_code, b.limit_minor,
+                b.period_start, b.period_end, COALESCE(SUM(t.amount_minor), 0) AS spent_minor
          FROM budgets b
+         LEFT JOIN categories c ON c.id = b.category_id
          LEFT JOIN transactions t ON t.budget_id = b.id AND t.kind IN ('expense','payment')
               AND t.occurred_on BETWEEN b.period_start AND b.period_end
-         GROUP BY b.id ORDER BY b.period_start DESC`,
+         GROUP BY b.id ORDER BY b.period_start DESC, b.id DESC`,
       )
-      .all() as unknown as { id: number; name: string; limit_minor: number; spent_minor: number }[];
+      .all() as unknown as (Budget & { category_name: string | null; spent_minor: number })[];
     return rows.map((b) => {
       const remaining = b.limit_minor - b.spent_minor;
       return { ...b, remaining_minor: remaining, over: remaining < 0 };

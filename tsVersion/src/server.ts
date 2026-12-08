@@ -128,7 +128,19 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
   );
   app.post("/api/transactions", async (c) => c.json(store.createTransaction(await c.req.json()), 201));
 
+  app.get("/api/categories", (c) => c.json(store.listCategories()));
+  app.post("/api/categories", async (c) => c.json(store.createCategory(await c.req.json()), 201));
+  app.delete("/api/categories/:id", (c) => {
+    store.deleteCategory(Number(c.req.param("id")));
+    return c.body(null, 204);
+  });
+
   app.get("/api/budgets", (c) => c.json(store.budgetStatuses()));
+  app.post("/api/budgets", async (c) => c.json(store.createBudget(await c.req.json()), 201));
+  app.delete("/api/budgets/:id", (c) => {
+    store.deleteBudget(Number(c.req.param("id")));
+    return c.body(null, 204);
+  });
 
   app.get("/api/scheduled-payments", (c) => c.json(store.listScheduledPayments()));
   app.post("/api/scheduled-payments", async (c) => c.json(store.createScheduledPayment(await c.req.json()), 201));

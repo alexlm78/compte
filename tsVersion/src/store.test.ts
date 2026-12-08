@@ -34,6 +34,30 @@ test("apply payment advances schedule with month clamping", () => {
   assert.deepEqual(nextDue("2026-03-10", "once"), ["2026-03-10", false]);
 });
 
+test("categories and budgets CRUD with currency check", () => {
+  const s = newStore();
+  const cat = s.createCategory({ name: " Food " });
+  assert.equal(cat.name, "Food");
+  assert.throws(() => s.createCategory({ name: "FOOD" }));
+  const usd = s.createAccount({ name: "USD", currency_code: "USD" });
+  const eur = s.createAccount({ name: "EUR", currency_code: "EUR" });
+  const b = s.createBudget({
+    name: "Groceries", category_id: cat.id, currency_code: "USD", limit_minor: 5000,
+    period_start: "2026-03-01", period_end: "2026-03-31",
+  });
+  assert.throws(() => s.createBudget({ name: "Bad", currency_code: "USD", period_start: "2026-03-31", period_end: "2026-03-01" }));
+  assert.throws(() => s.createTransaction({ account_id: eur.id, budget_id: b.id, kind: "expense", amount_minor: 100 }));
+  s.createTransaction({ account_id: usd.id, budget_id: b.id, kind: "expense", amount_minor: 1200, occurred_on: "2026-03-02" });
+  const st = s.budgetStatuses()[0]!;
+  assert.equal(st.spent_minor, 1200);
+  assert.equal(st.remaining_minor, 3800);
+  assert.equal(st.category_name, "Food");
+  assert.throws(() => s.deleteCategory(cat.id)); // in use by the budget
+  s.deleteBudget(b.id);
+  assert.throws(() => s.deleteBudget(b.id));
+  assert.equal(s.listTransactions(usd.id)[0]?.budget_id, null);
+});
+
 test("reminders are idempotent", () => {
   const s = newStore();
   const a = s.createAccount({ name: "Main", currency_code: "USD" });

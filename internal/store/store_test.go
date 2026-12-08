@@ -78,3 +78,51 @@ func TestBudgetOver(t *testing.T) {
 		t.Fatalf("budget = %+v", bs)
 	}
 }
+
+func TestCategoriesAndBudgetsCRUD(t *testing.T) {
+	s := newTestStore(t)
+	cat, err := s.CreateCategory(Category{Name: " Food "})
+	if err != nil || cat.Name != "Food" {
+		t.Fatalf("category: %+v %v", cat, err)
+	}
+	if _, err := s.CreateCategory(Category{Name: "FOOD"}); err == nil {
+		t.Fatal("duplicate category should fail")
+	}
+	usd, _ := s.CreateAccount(Account{Name: "USD", CurrencyCode: "USD"})
+	eur, _ := s.CreateAccount(Account{Name: "EUR", CurrencyCode: "EUR"})
+
+	b, err := s.CreateBudget(Budget{Name: "Groceries", CategoryID: &cat.ID, CurrencyCode: "USD",
+		LimitMinor: 5000, PeriodStart: "2026-03-01", PeriodEnd: "2026-03-31"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateBudget(Budget{Name: "Bad", CurrencyCode: "USD", PeriodStart: "2026-03-31", PeriodEnd: "2026-03-01"}); err == nil {
+		t.Fatal("inverted period should fail")
+	}
+
+	// Currency mismatch is rejected; matching currency counts toward the budget.
+	if _, err := s.CreateTransaction(Transaction{AccountID: eur.ID, BudgetID: &b.ID, Kind: "expense", AmountMinor: 100, OccurredOn: "2026-03-02"}); err == nil {
+		t.Fatal("currency mismatch should fail")
+	}
+	if _, err := s.CreateTransaction(Transaction{AccountID: usd.ID, BudgetID: &b.ID, CategoryID: &cat.ID, Kind: "expense", AmountMinor: 1200, OccurredOn: "2026-03-02"}); err != nil {
+		t.Fatal(err)
+	}
+	bs, _ := s.BudgetStatuses()
+	if len(bs) != 1 || bs[0].SpentMinor != 1200 || bs[0].RemainingMin != 3800 || bs[0].CategoryName == nil || *bs[0].CategoryName != "Food" {
+		t.Fatalf("status: %+v", bs)
+	}
+
+	if err := s.DeleteCategory(cat.ID); err == nil {
+		t.Fatal("in-use category should not be deletable")
+	}
+	if err := s.DeleteBudget(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteBudget(b.ID); err != ErrNotFound {
+		t.Fatalf("second delete = %v", err)
+	}
+	txs, _ := s.ListTransactions(usd.ID, 10)
+	if len(txs) != 1 || txs[0].BudgetID != nil {
+		t.Fatalf("transactions should be unlinked: %+v", txs)
+	}
+}

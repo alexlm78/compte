@@ -1,6 +1,6 @@
 "use strict";
 
-const state = { currencies: new Map(), accounts: new Map() };
+const state = { currencies: new Map(), accounts: new Map(), budgets: new Map() };
 
 // ---------- helpers ----------
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -58,6 +58,45 @@ async function loadCurrencies() {
   });
 }
 
+function fillSelects(cls, rows, label, optional) {
+  document.querySelectorAll(`select.${cls}`).forEach((sel) => {
+    const prev = sel.value;
+    const none = optional ? '<option value="">— ninguna —</option>' : "";
+    sel.innerHTML = none + rows.map((r) => `<option value="${r.id}">${label(r)}</option>`).join("");
+    if (prev) sel.value = prev;
+  });
+}
+
+async function loadCategories() {
+  const rows = await api("GET", "/api/categories");
+  fillSelects("category-select", rows, (c) => esc(c.name), true);
+  $("categories").innerHTML = rows.length
+    ? rows.map((c) => li(esc(c.name),
+        `<button type="button" class="danger" data-del-category="${c.id}" aria-label="Eliminar ${esc(c.name)}">×</button>`)).join("")
+    : empty;
+}
+
+async function loadBudgets() {
+  const rows = await api("GET", "/api/budgets");
+  state.budgets = new Map(rows.map((b) => [b.id, b]));
+  fillSelects("budget-select", rows, (b) => `${esc(b.name)} (${esc(b.currency_code)})`, true);
+  $("budgets").innerHTML = rows.length
+    ? rows.map((b) => {
+        const pct = b.limit_minor > 0 ? Math.min(100, Math.round((b.spent_minor / b.limit_minor) * 100)) : (b.spent_minor > 0 ? 100 : 0);
+        const cat = b.category_name ? ` · ${esc(b.category_name)}` : "";
+        const left = b.over
+          ? `<span class="neg">excedido por ${fmt(-b.remaining_minor, b.currency_code)}</span>`
+          : `<span class="muted">quedan ${fmt(b.remaining_minor, b.currency_code)}</span>`;
+        return `<li class="stack">
+          <div class="row"><span>${esc(b.name)} <span class="muted">${cat} · ${esc(b.period_start)} → ${esc(b.period_end)}</span></span>
+            <button type="button" class="danger" data-del-budget="${b.id}" aria-label="Eliminar ${esc(b.name)}">×</button></div>
+          <progress class="${b.over ? "over" : ""}" max="100" value="${pct}"></progress>
+          <div class="row"><span class="amount">${fmt(b.spent_minor, b.currency_code)} / ${fmt(b.limit_minor, b.currency_code)}</span>${left}</div>
+        </li>`;
+      }).join("")
+    : empty;
+}
+
 async function loadAccounts() {
   const rows = await api("GET", "/api/accounts");
   state.accounts = new Map(rows.map((a) => [a.id, a]));
@@ -110,7 +149,7 @@ async function loadReminders() {
 
 async function refresh() {
   try {
-    await loadAccounts();
+    await Promise.all([loadAccounts(), loadCategories(), loadBudgets()]);
     await Promise.all([loadTransactions(), loadScheduled(), loadReminders()]);
   } catch (e) {
     toast(e.message, true);
@@ -156,10 +195,66 @@ onSubmit("form-tx", async (f) => {
   await api("POST", "/api/transactions", {
     account_id: Number(f.account_id), kind: f.kind,
     amount_minor: amountFor(f.account_id, f.amount),
+    category_id: f.category_id ? Number(f.category_id) : undefined,
+    budget_id: f.budget_id ? Number(f.budget_id) : undefined,
     description: f.description.trim(), occurred_on: f.occurred_on || undefined,
   });
+  // Validate against the budget: warn if this pushed it over the limit.
+  if (f.budget_id) {
+    const b = (await api("GET", "/api/budgets")).find((x) => x.id === Number(f.budget_id));
+    if (b?.over) {
+      toast(`Presupuesto "${b.name}" excedido por ${fmt(-b.remaining_minor, b.currency_code)}`, true);
+      return;
+    }
+  }
   toast("Transacción registrada");
 });
+
+onSubmit("form-category", async (f) => {
+  await api("POST", "/api/categories", { name: f.name.trim() });
+  toast("Categoría creada");
+});
+
+onSubmit("form-budget", async (f) => {
+  const limit = toMinor(f.limit, decimals(f.currency_code));
+  if (limit === null || limit < 0) throw new Error("Límite inválido");
+  await api("POST", "/api/budgets", {
+    name: f.name.trim(), currency_code: f.currency_code, limit_minor: limit,
+    category_id: f.category_id ? Number(f.category_id) : undefined,
+    period_start: f.period_start, period_end: f.period_end,
+  });
+  toast("Presupuesto creado");
+});
+
+// Delete buttons (event delegation; lists are re-rendered often)
+function onDelete(listId, attr, urlBase, okMsg, confirmMsg) {
+  $(listId).addEventListener("click", async (ev) => {
+    const btn = ev.target.closest(`[${attr}]`);
+    if (!btn || !confirm(confirmMsg)) return;
+    btn.disabled = true;
+    try {
+      await api("DELETE", `${urlBase}/${btn.getAttribute(attr)}`, {});
+      toast(okMsg);
+      await refresh();
+    } catch (e) {
+      toast(e.message, true);
+      btn.disabled = false;
+    }
+  });
+}
+onDelete("categories", "data-del-category", "/api/categories", "Categoría eliminada", "¿Eliminar esta categoría?");
+onDelete("budgets", "data-del-budget", "/api/budgets", "Presupuesto eliminado", "¿Eliminar este presupuesto? Sus transacciones se conservan sin presupuesto.");
+
+// Default budget period: current month.
+(() => {
+  const now = new Date(), pad = (n) => String(n).padStart(2, "0");
+  const y = now.getFullYear(), m = now.getMonth() + 1;
+  const last = new Date(y, m, 0).getDate();
+  const f = $("form-budget");
+  f.elements.period_start.defaultValue = `${y}-${pad(m)}-01`;
+  f.elements.period_end.defaultValue = `${y}-${pad(m)}-${pad(last)}`;
+  f.reset();
+})();
 
 onSubmit("form-scheduled", async (f) => {
   await api("POST", "/api/scheduled-payments", {
