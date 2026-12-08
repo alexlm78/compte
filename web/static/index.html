@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Compte</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="bar">
+    <img src="/logo.svg" alt="Compte" height="40">
+  </header>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <main>
+    <section class="card">
+      <h2>Cuentas</h2>
+      <ul id="accounts"><li class="muted">Cargando…</li></ul>
+      <details>
+        <summary>Nueva cuenta</summary>
+        <form id="form-account" class="form">
+          <label>Nombre <input name="name" required maxlength="80"></label>
+          <label>Tipo
+            <select name="kind">
+              <option value="checking">Corriente</option>
+              <option value="savings">Ahorro</option>
+              <option value="cash">Efectivo</option>
+              <option value="credit">Crédito</option>
+              <option value="other">Otra</option>
+            </select>
+          </label>
+          <label>Moneda <select name="currency_code" class="currencies" required></select></label>
+          <label>Saldo inicial <input name="opening" inputmode="decimal" placeholder="0.00" value="0"></label>
+          <button type="submit">Crear cuenta</button>
+        </form>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2>Transacciones</h2>
+      <ul id="transactions"><li class="muted">Cargando…</li></ul>
+      <details>
+        <summary>Nueva transacción</summary>
+        <form id="form-tx" class="form">
+          <label>Cuenta <select name="account_id" class="account-select" required></select></label>
+          <label>Tipo
+            <select name="kind">
+              <option value="expense">Gasto</option>
+              <option value="income">Ingreso</option>
+              <option value="payment">Pago</option>
+            </select>
+          </label>
+          <label>Monto <input name="amount" inputmode="decimal" placeholder="0.00" required></label>
+          <label>Fecha <input name="occurred_on" type="date"></label>
+          <label>Descripción <input name="description" maxlength="200"></label>
+          <button type="submit">Registrar</button>
+        </form>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2>Pagos programados</h2>
+      <ul id="scheduled"><li class="muted">Cargando…</li></ul>
+      <details>
+        <summary>Nuevo pago programado</summary>
+        <form id="form-scheduled" class="form">
+          <label>Nombre <input name="name" required maxlength="80"></label>
+          <label>Cuenta <select name="account_id" class="account-select" required></select></label>
+          <label>Monto <input name="amount" inputmode="decimal" placeholder="0.00" required></label>
+          <label>Frecuencia
+            <select name="frequency">
+              <option value="monthly">Mensual</option>
+              <option value="weekly">Semanal</option>
+              <option value="yearly">Anual</option>
+              <option value="once">Una vez</option>
+            </select>
+          </label>
+          <label>Próximo vencimiento <input name="next_due_on" type="date" required></label>
+          <label>Recordar (días antes) <input name="remind_days_before" type="number" min="0" max="60" value="3"></label>
+          <button type="submit">Programar</button>
+        </form>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2>Recordatorios</h2>
+      <ul id="reminders"><li class="muted">Cargando…</li></ul>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
