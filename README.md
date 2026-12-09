@@ -56,6 +56,16 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
   from the "Seguridad" section of the UI (10–72 chars; other sessions are revoked on change).
 - Login is throttled (5 failures per email+IP per 15 min), uses one error message for unknown
   email and wrong password, and equalizes timing between both cases.
+- Forgot the password? Reset it offline from the machine that holds the database:
+
+  ```sh
+  COMPTE_DB=./compte.db go run ./cmd/compte reset-password alejandro@kreaker.dev
+  ```
+
+  It prompts twice for the new password (no echo), applies the same policy as the UI
+  (10–72 bytes, not equal to the email) and revokes **all** sessions of that user.
+  Access to the database file is the authorization, so there is no HTTP endpoint for this.
+  Run it with the server stopped, or restart it afterwards, to be safe.
 - State-changing requests must be `application/json` and same-origin (CSRF guard).
 - If you already have a `compte.db` created before auth was added, delete it (the seed lives in migration `0001`).
   Later schema changes ship as new migrations (e.g. `0002_calendar.sql`) and apply automatically.

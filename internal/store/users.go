@@ -58,6 +58,27 @@ func (s *Store) ChangePassword(userID int64, newHash, keepTokenHash string) erro
 	return tx.Commit()
 }
 
+// ResetPassword sets a new hash for the user and revokes ALL their sessions.
+// Used by the offline CLI when the password was forgotten.
+func (s *Store) ResetPassword(email, newHash string) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE email = ?`, newHash, email)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE email = ?)`, email); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) DeleteSession(tokenHash string) error {
 	_, err := s.DB.Exec(`DELETE FROM sessions WHERE token_hash = ?`, tokenHash)
 	return err

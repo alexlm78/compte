@@ -459,3 +459,27 @@ func TestCategoriesAndBudgetsCRUD(t *testing.T) {
 		t.Fatalf("transactions should be unlinked: %+v", txs)
 	}
 }
+
+func TestResetPassword(t *testing.T) {
+	s := newTestStore(t)
+	u, err := s.UserByEmail("alejandro@kreaker.dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateSession(u.ID, "h1", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResetPassword(u.Email, "newhash"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.UserByEmail(u.Email)
+	if got.PasswordHash != "newhash" {
+		t.Fatalf("hash not updated: %q", got.PasswordHash)
+	}
+	if _, err := s.UserBySession("h1", time.Now()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("session should be revoked, got %v", err)
+	}
+	if err := s.ResetPassword("nobody@x.dev", "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown user: %v", err)
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -26,6 +27,14 @@ func main() {
 }
 
 func run() error {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "reset-password":
+			return resetPassword(os.Args[2:])
+		default:
+			return fmt.Errorf("comando desconocido %q (disponible: reset-password)", os.Args[1])
+		}
+	}
 	cfg := config.Load()
 
 	database, err := db.Open(cfg.DBPath, migrations.FS)
