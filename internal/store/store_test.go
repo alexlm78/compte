@@ -639,6 +639,33 @@ func TestCrossCurrencyTransfer(t *testing.T) {
 	}
 }
 
+func TestAutoRatesSettings(t *testing.T) {
+	s := newTestStore(t)
+	set, _ := s.GetSettings()
+	if set.AutoRatesBanguat || set.AutoRatesECB {
+		t.Fatalf("auto rates must be opt-in: %+v", set)
+	}
+	yes := true
+	// partial update: flags only, the display currency is kept
+	set, err := s.SetSettings(SettingsInput{AutoRatesECB: &yes})
+	if err != nil || !set.AutoRatesECB || set.AutoRatesBanguat || set.DisplayCurrency != "USD" {
+		t.Fatalf("flags only: %+v %v", set, err)
+	}
+	due, _ := s.AutoRatesDue("2026-12-09")
+	if len(due) != 1 || due[0] != "ecb" {
+		t.Fatalf("due: %v", due)
+	}
+	if err := s.MarkAutoRates("ecb", "2026-12-09"); err != nil {
+		t.Fatal(err)
+	}
+	if due, _ = s.AutoRatesDue("2026-12-09"); len(due) != 0 {
+		t.Fatalf("done today: %v", due)
+	}
+	if due, _ = s.AutoRatesDue("2026-12-10"); len(due) != 1 {
+		t.Fatalf("next day: %v", due)
+	}
+}
+
 func TestPeriodTotals(t *testing.T) {
 	s := newTestStore(t)
 	usd, _ := s.CreateAccount(Account{Name: "USD", CurrencyCode: "USD", OpeningMinor: 100000})
@@ -685,7 +712,7 @@ func TestSettingsAndSummary(t *testing.T) {
 	if set, err := s.GetSettings(); err != nil || set.DisplayCurrency != "USD" {
 		t.Fatalf("default setting: %+v %v", set, err)
 	}
-	if _, err := s.SetSettings(Settings{DisplayCurrency: "ZZZ"}); !errors.Is(err, ErrInvalid) {
+	if _, err := s.SetSettings(SettingsInput{DisplayCurrency: "ZZZ"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("unknown currency: %v", err)
 	}
 
@@ -723,7 +750,7 @@ func TestSettingsAndSummary(t *testing.T) {
 	}
 
 	// display in GTQ: USD direct inverse of stored, EUR via USD (two hops)
-	if set, err := s.SetSettings(Settings{DisplayCurrency: " gtq "}); err != nil || set.DisplayCurrency != "GTQ" {
+	if set, err := s.SetSettings(SettingsInput{DisplayCurrency: " gtq "}); err != nil || set.DisplayCurrency != "GTQ" {
 		t.Fatalf("set: %+v %v", set, err)
 	}
 	sum, _ = s.Summary()

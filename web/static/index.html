@@ -279,6 +279,17 @@
             <button type="submit">Guardar</button>
           </form>
         </div>
+        <div class="card">
+          <h2>Tipos de cambio automáticos</h2>
+          <form id="form-auto-rates" class="form">
+            <label class="toolbar"><input type="checkbox" name="auto_rates_banguat"> Banguat: actualizar USD → GTQ cada día</label>
+            <label class="toolbar"><input type="checkbox" name="auto_rates_ecb"> BCE: actualizar EUR → tus monedas cada día</label>
+            <p class="muted hint">Se consultan en segundo plano una vez al día (si falla, se reintenta cada hora) y se
+              guardan en el historial de <a href="#/accounts">Cuentas y monedas</a>. Si el valor y la fecha no cambian
+              no se duplica. El BCE necesita la moneda EUR dada de alta.</p>
+            <button type="submit">Guardar</button>
+          </form>
+        </div>
       </section>
 
       <!-- ===== Seguridad ===== -->

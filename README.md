@@ -61,6 +61,15 @@ Every rate used (typed or from Banguat) is kept in a history; if the field is le
 rate for the pair is used, or its inverse for the reverse direction. Editing one leg of a cross-currency
 transfer changes only that leg's amount (the legs hold different currencies).
 
+### Automatic daily refresh
+
+Under *Propiedades → Tipos de cambio automáticos* each official source can be switched on (off by default;
+`auto_rates_banguat`, `auto_rates_ecb` in `GET/PUT /api/settings`, which accepts partial updates). A background job
+checks hourly and, for every enabled source that has not succeeded today, fetches the rates and saves them in the
+history (`source` banguat/ecb). A failure is logged and retried at the next check. A rate with the same value and
+date as the newest one for its pair is not stored again (both publish the last value over weekends). The day of the
+last success is kept in `app_settings` (`last_auto_rates_<source>`). Both the Go and TS servers run the job.
+
 ### Totals in one currency
 
 The Panel's *Cuentas* tab shows the total balance converted to the **display currency**, chosen under
@@ -185,4 +194,4 @@ Done: budgets/categories CRUD, currency management, auth, edit/delete, UI forms,
 (manual or Banguat), converted dashboard totals with a configurable display currency.
 Also done: converted budgets/upcoming payments with an original-currency toggle, and a billing currency for payments
 and movements. Monthly income/expense totals are converted too, and the ECB is a second official rate source.
-Ideas: refresh rates automatically each day.
+Rates can be refreshed automatically each day. Ideas: more rate sources, charts of spending by category, CSV export.

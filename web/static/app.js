@@ -190,6 +190,8 @@ async function loadSettings() {
   const s = await api("GET", "/api/settings");
   state.displayCurrency = s.display_currency;
   $("form-settings").elements.display_currency.value = s.display_currency;
+  $("form-auto-rates").elements.auto_rates_banguat.checked = s.auto_rates_banguat;
+  $("form-auto-rates").elements.auto_rates_ecb.checked = s.auto_rates_ecb;
   document.querySelectorAll(".display-cur-label").forEach((el) => (el.textContent = s.display_currency));
   document.querySelectorAll(".convert-toggle").forEach((el) => (el.checked = state.showConverted));
   applyDefaultCurrencies();
@@ -635,6 +637,12 @@ $("btn-ecb-save").addEventListener("click", async (ev) => {
 onSubmit("form-settings", async (f) => {
   await api("PUT", "/api/settings", { display_currency: f.display_currency });
   toast(`Los totales se mostrarán en ${f.display_currency}`);
+});
+
+onSubmit("form-auto-rates", async (f) => {
+  // unchecked checkboxes are absent from FormData: send explicit booleans
+  await api("PUT", "/api/settings", { auto_rates_banguat: "auto_rates_banguat" in f, auto_rates_ecb: "auto_rates_ecb" in f });
+  toast("Preferencia guardada");
 });
 
 onSubmit("form-rate", async (f) => {

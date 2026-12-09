@@ -12,7 +12,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
-	var in store.Settings
+	var in store.SettingsInput
 	if !decode(w, r, &in) {
 		return
 	}

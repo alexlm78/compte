@@ -171,6 +171,9 @@ export class ConflictError extends Error {}
 
 export interface Settings {
   display_currency: string;
+  /** Refresh the official rates once a day in the background (opt-in per source). */
+  auto_rates_banguat: boolean;
+  auto_rates_ecb: boolean;
 }
 
 interface Converter {
@@ -879,24 +882,76 @@ export class Store {
   }
 
   // ---- app settings ----
-  getSettings(): Settings {
-    const row = this.db.prepare("SELECT value FROM app_settings WHERE key = 'display_currency'").get() as
-      | { value: string }
-      | undefined;
-    return { display_currency: row?.value ?? "USD" };
+  private setting(key: string): string | undefined {
+    return (this.db.prepare("SELECT value FROM app_settings WHERE key = ?").get(key) as { value: string } | undefined)?.value;
   }
 
-  setSettings(input: Partial<Settings>): Settings {
-    const code = (input.display_currency ?? "").trim().toUpperCase();
-    const known = this.db.prepare("SELECT 1 FROM currencies WHERE code = ?").get(code);
-    if (!known) throw new InvalidError(`unknown currency "${input.display_currency ?? ""}"`);
+  private putSetting(key: string, value: string): void {
     this.db
       .prepare(
-        `INSERT INTO app_settings (key, value) VALUES ('display_currency', ?)
+        `INSERT INTO app_settings (key, value) VALUES (?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       )
-      .run(code);
-    return { display_currency: code };
+      .run(key, value);
+  }
+
+  getSettings(): Settings {
+    return {
+      display_currency: this.setting("display_currency") ?? "USD",
+      auto_rates_banguat: this.setting("auto_rates_banguat") === "1",
+      auto_rates_ecb: this.setting("auto_rates_ecb") === "1",
+    };
+  }
+
+  /** Partial update: omitted fields keep their value. */
+  setSettings(input: Partial<Settings>): Settings {
+    if ((input.display_currency ?? "").trim() !== "") {
+      const code = input.display_currency!.trim().toUpperCase();
+      const known = this.db.prepare("SELECT 1 FROM currencies WHERE code = ?").get(code);
+      if (!known) throw new InvalidError(`unknown currency "${input.display_currency}"`);
+      this.putSetting("display_currency", code);
+    }
+    for (const key of ["auto_rates_banguat", "auto_rates_ecb"] as const) {
+      if (typeof input[key] === "boolean") this.putSetting(key, input[key] ? "1" : "0");
+    }
+    return this.getSettings();
+  }
+
+  /** Enabled sources ("banguat", "ecb") that have not refreshed successfully on `day` (YYYY-MM-DD). */
+  autoRatesDue(day: string): Array<"banguat" | "ecb"> {
+    const set = this.getSettings();
+    const due: Array<"banguat" | "ecb"> = [];
+    for (const [src, on] of [["banguat", set.auto_rates_banguat], ["ecb", set.auto_rates_ecb]] as const) {
+      if (on && this.setting(`last_auto_rates_${src}`) !== day) due.push(src);
+    }
+    return due;
+  }
+
+  markAutoRates(source: string, day: string): void {
+    this.putSetting(`last_auto_rates_${source}`, day);
+  }
+
+  /**
+   * Saves the rate unless the newest stored one for the pair has the same value and date
+   * (the ECB and Banguat repeat their last value on weekends). Returns null when skipped.
+   */
+  saveRateIfNew(input: Partial<RateInput>): ExchangeRate | null {
+    const from = (input.from ?? "").trim().toUpperCase();
+    const to = (input.to ?? "").trim().toUpperCase();
+    const last = this.db
+      .prepare(
+        `SELECT rate_e8, rate_date FROM exchange_rates WHERE from_code = ? AND to_code = ?
+         ORDER BY rate_date DESC, id DESC LIMIT 1`,
+      )
+      .get(from, to) as { rate_e8: number; rate_date: string } | undefined;
+    let e8: number | undefined;
+    try {
+      e8 = parseRate(input.rate ?? "");
+    } catch {
+      /* saveRate reports it */
+    }
+    if (last && last.rate_e8 === e8 && last.rate_date === input.rate_date) return null;
+    return this.saveRate(input);
   }
 
   /**

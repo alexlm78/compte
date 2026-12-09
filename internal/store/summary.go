@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -14,30 +15,123 @@ import (
 
 type Settings struct {
 	DisplayCurrency string `json:"display_currency"`
+	// Refresh the official rates once a day in the background (opt-in per source).
+	AutoRatesBanguat bool `json:"auto_rates_banguat"`
+	AutoRatesECB     bool `json:"auto_rates_ecb"`
+}
+
+// SettingsInput is a partial update: omitted (nil/empty) fields keep their value.
+type SettingsInput struct {
+	DisplayCurrency  string `json:"display_currency"`
+	AutoRatesBanguat *bool  `json:"auto_rates_banguat"`
+	AutoRatesECB     *bool  `json:"auto_rates_ecb"`
+}
+
+func (s *Store) setting(key string) (string, error) {
+	var v string
+	err := s.DB.QueryRow(`SELECT value FROM app_settings WHERE key = ?`, key).Scan(&v)
+	return v, err
+}
+
+func (s *Store) putSetting(key, value string) error {
+	_, err := s.DB.Exec(`INSERT INTO app_settings (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
 }
 
 func (s *Store) GetSettings() (Settings, error) {
 	var out Settings
-	err := s.DB.QueryRow(`SELECT value FROM app_settings WHERE key = 'display_currency'`).Scan(&out.DisplayCurrency)
+	var err error
+	if out.DisplayCurrency, err = s.setting("display_currency"); err != nil {
+		return out, err
+	}
+	bg, err := s.setting("auto_rates_banguat")
 	if err != nil {
 		return out, err
 	}
+	eb, err := s.setting("auto_rates_ecb")
+	if err != nil {
+		return out, err
+	}
+	out.AutoRatesBanguat, out.AutoRatesECB = bg == "1", eb == "1"
 	return out, nil
 }
 
-func (s *Store) SetSettings(in Settings) (Settings, error) {
-	code := strings.ToUpper(strings.TrimSpace(in.DisplayCurrency))
-	if _, err := s.getCurrency(code); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return Settings{}, fmt.Errorf("%w: unknown currency %q", ErrInvalid, in.DisplayCurrency)
+func (s *Store) SetSettings(in SettingsInput) (Settings, error) {
+	if strings.TrimSpace(in.DisplayCurrency) != "" {
+		code := strings.ToUpper(strings.TrimSpace(in.DisplayCurrency))
+		if _, err := s.getCurrency(code); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return Settings{}, fmt.Errorf("%w: unknown currency %q", ErrInvalid, in.DisplayCurrency)
+			}
+			return Settings{}, err
 		}
-		return Settings{}, err
+		if err := s.putSetting("display_currency", code); err != nil {
+			return Settings{}, err
+		}
 	}
-	if _, err := s.DB.Exec(`INSERT INTO app_settings (key, value) VALUES ('display_currency', ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, code); err != nil {
-		return Settings{}, err
+	for key, v := range map[string]*bool{"auto_rates_banguat": in.AutoRatesBanguat, "auto_rates_ecb": in.AutoRatesECB} {
+		if v == nil {
+			continue
+		}
+		val := "0"
+		if *v {
+			val = "1"
+		}
+		if err := s.putSetting(key, val); err != nil {
+			return Settings{}, err
+		}
 	}
-	return Settings{DisplayCurrency: code}, nil
+	return s.GetSettings()
+}
+
+// AutoRatesDue lists the sources ("banguat", "ecb") that are enabled and have not
+// refreshed successfully on day (YYYY-MM-DD).
+func (s *Store) AutoRatesDue(day string) ([]string, error) {
+	set, err := s.GetSettings()
+	if err != nil {
+		return nil, err
+	}
+	var due []string
+	for src, on := range map[string]bool{"banguat": set.AutoRatesBanguat, "ecb": set.AutoRatesECB} {
+		if !on {
+			continue
+		}
+		last, err := s.setting("last_auto_rates_" + src)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if last != day {
+			due = append(due, src)
+		}
+	}
+	sort.Strings(due)
+	return due, nil
+}
+
+// MarkAutoRates records that source refreshed successfully on day.
+func (s *Store) MarkAutoRates(source, day string) error {
+	return s.putSetting("last_auto_rates_"+source, day)
+}
+
+// SaveRateIfNew saves the rate unless the newest stored rate for the same pair already has
+// the same value and date (the ECB and Banguat repeat their last value on weekends).
+func (s *Store) SaveRateIfNew(in RateInput) (rate ExchangeRate, saved bool, err error) {
+	e8, err := money.ParseRate(in.Rate)
+	if err != nil {
+		return ExchangeRate{}, false, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	from, to := strings.ToUpper(strings.TrimSpace(in.From)), strings.ToUpper(strings.TrimSpace(in.To))
+	last, scanErr := scanRate(s.DB.QueryRow(`SELECT `+rateCols+` FROM exchange_rates
+		WHERE from_code = ? AND to_code = ? ORDER BY rate_date DESC, id DESC LIMIT 1`, from, to))
+	if scanErr == nil && last.RateE8 == e8 && last.Date == in.Date {
+		return last, false, nil
+	}
+	if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
+		return ExchangeRate{}, false, scanErr
+	}
+	rate, err = s.SaveRate(in)
+	return rate, err == nil, err
 }
 
 // ---------- converted totals ----------

@@ -5,6 +5,7 @@ import { ConflictError, InvalidError, Store } from "./store.js";
 import { convertMinor, formatRate, parseRate } from "./rates.js";
 import { banguatClient, parseBanguat } from "./banguat.js";
 import { ecbClient, parseEcb } from "./ecb.js";
+import { refreshRates } from "./autorates.js";
 
 const migrations = new URL("../../migrations", import.meta.url).pathname;
 const newStore = () => new Store(openDb(":memory:", migrations));
@@ -86,6 +87,51 @@ test("ecb parsing, client and rate source", async () => {
   const saved = s.saveRate({ from: "EUR", to: "USD", rate: "1.0832", source: "ecb", rate_date: "2026-12-09" });
   assert.equal(saved.source, "ecb");
   assert.throws(() => s.saveRate({ from: "EUR", to: "USD", rate: "1.1", source: "nope" as never }), InvalidError);
+});
+
+test("auto rates: opt-in, once a day, no duplicates, retry on failure", async () => {
+  const s = newStore();
+  assert.deepEqual([s.getSettings().auto_rates_banguat, s.getSettings().auto_rates_ecb], [false, false]);
+  let bgCalls = 0, ecbCalls = 0, ecbDown = false;
+  let bgRate = "7.6529", bgDate = "2026-12-09";
+  const sources = {
+    banguat: { today: async () => { bgCalls++; return { from: "USD" as const, to: "GTQ" as const, rate: bgRate, rate_date: bgDate }; } },
+    ecb: {
+      latest: async () => {
+        ecbCalls++;
+        if (ecbDown) throw new Error("down");
+        return [
+          { from: "EUR" as const, to: "USD", rate: "1.0832", rate_date: "2026-12-09" },
+          { from: "EUR" as const, to: "JPY", rate: "163.45", rate_date: "2026-12-09" }, // not an app currency
+        ];
+      },
+    },
+  };
+  const at = (day: number, hour = 12) => new Date(2026, 11, day, hour);
+
+  await refreshRates(s, sources, at(9));
+  assert.equal(bgCalls + ecbCalls, 0, "disabled by default");
+
+  // partial update keeps the display currency
+  const set = s.setSettings({ auto_rates_banguat: true, auto_rates_ecb: true });
+  assert.equal(set.display_currency, "USD");
+  await refreshRates(s, sources, at(9));
+  assert.equal(s.listRates().length, 2);
+  await refreshRates(s, sources, at(9, 18));
+  assert.deepEqual([bgCalls, ecbCalls], [1, 1], "once per day");
+
+  await refreshRates(s, sources, at(10)); // same published values: no duplicate rows
+  assert.equal(s.listRates().length, 2);
+  assert.deepEqual([bgCalls, ecbCalls], [2, 2]);
+
+  bgRate = "7.7"; bgDate = "2026-12-11"; ecbDown = true;
+  await refreshRates(s, sources, at(11));
+  await refreshRates(s, sources, at(11, 13)); // ecb failed: retried; banguat done
+  assert.equal(s.listRates().length, 3);
+  assert.deepEqual([bgCalls, ecbCalls], [3, 4]);
+  ecbDown = false;
+  await refreshRates(s, sources, at(11, 14));
+  assert.equal(ecbCalls, 5);
 });
 
 test("period totals convert income and expenses, skip transfers", () => {

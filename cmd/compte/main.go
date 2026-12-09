@@ -50,6 +50,8 @@ func run() error {
 	defer stop()
 
 	go scheduler.Run(ctx, st, time.Hour)
+	// Daily official rates, only for the sources enabled under Propiedades.
+	go scheduler.RunRates(ctx, st, banguat.New(cfg.BanguatURL), ecb.New(cfg.ECBURL), time.Hour)
 
 	srv := &http.Server{Addr: cfg.Addr, Handler: server.New(st, server.Options{SecureCookie: cfg.SecureCookie, Rates: banguat.New(cfg.BanguatURL), ECB: ecb.New(cfg.ECBURL)}), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
