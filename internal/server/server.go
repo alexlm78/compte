@@ -48,8 +48,12 @@ func New(s *store.Store, opts Options) http.Handler {
 	})
 	protected("GET /api/accounts", srv.listAccounts)
 	protected("POST /api/accounts", srv.createAccount)
+	protected("PUT /api/accounts/{id}", srv.updateAccount)
+	protected("DELETE /api/accounts/{id}", srv.deleteAccount)
 	protected("GET /api/transactions", srv.listTransactions)
 	protected("POST /api/transactions", srv.createTransaction)
+	protected("PUT /api/transactions/{id}", srv.updateTransaction)
+	protected("DELETE /api/transactions/{id}", srv.deleteTransaction)
 	protected("GET /api/calendar", srv.calendar)
 	protected("POST /api/transfers", srv.createTransfer)
 	protected("GET /api/colors", srv.listColors)
@@ -64,6 +68,8 @@ func New(s *store.Store, opts Options) http.Handler {
 	protected("DELETE /api/budgets/{id}", srv.deleteBudget)
 	protected("GET /api/scheduled-payments", srv.listScheduled)
 	protected("POST /api/scheduled-payments", srv.createScheduled)
+	protected("PUT /api/scheduled-payments/{id}", srv.updateScheduled)
+	protected("DELETE /api/scheduled-payments/{id}", srv.deleteScheduled)
 	protected("POST /api/scheduled-payments/{id}/apply", srv.applyScheduled)
 	protected("GET /api/reminders", srv.listReminders)
 
@@ -73,7 +79,13 @@ func New(s *store.Store, opts Options) http.Handler {
 }
 
 func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {
-	v, err := s.store.ListAccounts()
+	var v []store.Account
+	var err error
+	if r.URL.Query().Get("all") == "1" { // include archived
+		v, err = s.store.ListAllAccounts()
+	} else {
+		v, err = s.store.ListAccounts()
+	}
 	respond(w, v, err, http.StatusOK)
 }
 
@@ -156,6 +168,8 @@ func respond(w http.ResponseWriter, v any, err error, okStatus int) {
 		writeJSON(w, okStatus, v)
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+	case errors.Is(err, store.ErrConflict):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	case errors.Is(err, store.ErrInvalid):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	default:

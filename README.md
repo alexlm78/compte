@@ -69,8 +69,12 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 | POST | `/api/logout` | |
 | GET | `/api/me` | current user |
 | POST | `/api/password` | `{current_password, new_password}`; min 10 chars; revokes other sessions |
-| GET/POST | `/api/accounts` | balance = opening + income − expenses/payments |
+| GET/POST | `/api/accounts` | balance = opening + income − expenses/payments; `?all=1` includes archived |
+| PUT | `/api/accounts/{id}` | edit; `archived: true/false` archives/restores; currency locked once it has history |
+| DELETE | `/api/accounts/{id}` | 409 if it has movements or scheduled payments (archive instead) |
 | GET/POST | `/api/transactions` | `?account_id=&from=&to=&limit=`; each row has `type` (payment/expense/income/transfer) |
+| PUT | `/api/transactions/{id}` | edit; transfer legs update as a pair (only amount/date/description) |
+| DELETE | `/api/transactions/{id}` | transfer: both legs; applied payment: schedule rewinds to that due date |
 | POST | `/api/transfers` | `{from_account_id, to_account_id, amount_minor}`; same currency; creates two linked legs |
 | GET | `/api/calendar` | `?from=&to=` (max 70 days): done movements + scheduled occurrences (recurring projected; `done`/`scheduled`/`overdue`) |
 | GET | `/api/colors` | color per movement type |
@@ -82,6 +86,8 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 | PUT | `/api/budgets/{id}` | full replace; currency locked while transactions are linked |
 | DELETE | `/api/budgets/{id}` | unlinks its transactions, keeps them |
 | GET/POST | `/api/scheduled-payments` | |
+| PUT | `/api/scheduled-payments/{id}` | edit; `remind_days_before` 1–60 (0/omitted = 3) |
+| DELETE | `/api/scheduled-payments/{id}` | hard delete if no payment history, otherwise deactivated |
 | POST | `/api/scheduled-payments/{id}/apply` | pay the next occurrence, advance schedule |
 | GET | `/api/reminders` | pending reminders |
 

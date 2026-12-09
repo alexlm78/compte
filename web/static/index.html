@@ -80,6 +80,7 @@
                   <label class="tx-only">Presupuesto <select name="budget_id" class="budget-select"></select></label>
                   <label>Descripción <input name="description" maxlength="200"></label>
                   <button type="submit">Registrar</button>
+                  <button type="button" class="secondary" data-cancel-edit hidden>Cancelar</button>
                 </form>
               </details>
             </div>
@@ -110,8 +111,9 @@
                     </select>
                   </label>
                   <label>Próximo vencimiento <input name="next_due_on" type="date" required></label>
-                  <label>Recordar (días antes) <input name="remind_days_before" type="number" min="0" max="60" value="3"></label>
+                  <label>Recordar (días antes) <input name="remind_days_before" type="number" min="1" max="60" value="3"></label>
                   <button type="submit">Programar</button>
+                  <button type="button" class="secondary" data-cancel-edit hidden>Cancelar</button>
                 </form>
               </details>
             </div>
@@ -140,6 +142,7 @@
               <label>Moneda <select name="currency_code" class="currencies" required></select></label>
               <label>Saldo inicial <input name="opening" inputmode="decimal" placeholder="0.00" value="0"></label>
               <button type="submit">Crear cuenta</button>
+              <button type="button" class="secondary" data-cancel-edit hidden>Cancelar</button>
             </form>
           </details>
         </div>

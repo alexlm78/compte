@@ -18,11 +18,11 @@ type ScheduledPayment struct {
 }
 
 func (s *Store) CreateScheduledPayment(p ScheduledPayment) (ScheduledPayment, error) {
-	if p.Name == "" || p.AmountMinor <= 0 || p.NextDueOn == "" {
-		return p, fmt.Errorf("%w: name, amount_minor, next_due_on required", ErrInvalid)
+	if p.Frequency == "" {
+		p.Frequency = "monthly"
 	}
-	if p.RemindDaysBefore == 0 {
-		p.RemindDaysBefore = 3
+	if err := validateScheduled(&p); err != nil {
+		return p, err
 	}
 	res, err := s.DB.Exec(
 		`INSERT INTO scheduled_payments (account_id, category_id, name, amount_minor, frequency, next_due_on, remind_days_before)
@@ -161,7 +161,7 @@ func (s *Store) PendingReminders() ([]Reminder, error) {
 	rows, err := s.DB.Query(`
 		SELECT r.id, r.scheduled_payment_id, p.name, r.due_on, r.remind_on
 		FROM reminders r JOIN scheduled_payments p ON p.id = r.scheduled_payment_id
-		WHERE r.dismissed_at IS NULL
+		WHERE r.dismissed_at IS NULL AND p.active = 1 AND r.due_on = p.next_due_on
 		  AND NOT EXISTS (SELECT 1 FROM payment_applications a
 		                  WHERE a.scheduled_payment_id = r.scheduled_payment_id AND a.due_on = r.due_on)
 		ORDER BY r.due_on`)

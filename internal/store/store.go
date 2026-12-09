@@ -13,6 +13,8 @@ const DateLayout = "2006-01-02"
 var (
 	ErrNotFound = errors.New("not found")
 	ErrInvalid  = errors.New("invalid input")
+	// ErrConflict: the request is valid but the current state forbids it (e.g. deleting something in use).
+	ErrConflict = errors.New("conflict")
 )
 
 type Store struct{ DB *sql.DB }
@@ -53,6 +55,7 @@ type Account struct {
 	CurrencyCode string `json:"currency_code"`
 	OpeningMinor int64  `json:"opening_minor"`
 	BalanceMinor int64  `json:"balance_minor"`
+	Archived     bool   `json:"archived"`
 }
 
 func (s *Store) CreateAccount(a Account) (Account, error) {
@@ -73,14 +76,25 @@ func (s *Store) CreateAccount(a Account) (Account, error) {
 	return a, nil
 }
 
-func (s *Store) ListAccounts() ([]Account, error) {
+// ListAccounts returns active (non-archived) accounts.
+func (s *Store) ListAccounts() ([]Account, error) { return s.listAccounts(false) }
+
+// ListAllAccounts includes archived accounts.
+func (s *Store) ListAllAccounts() ([]Account, error) { return s.listAccounts(true) }
+
+func (s *Store) listAccounts(includeArchived bool) ([]Account, error) {
+	all := 0
+	if includeArchived {
+		all = 1
+	}
 	rows, err := s.DB.Query(`
 		SELECT a.id, a.name, a.kind, a.currency_code, a.opening_minor,
 		       a.opening_minor + COALESCE(SUM(CASE t.kind WHEN 'income' THEN t.amount_minor
-		                                                 ELSE -t.amount_minor END), 0)
+		                                                 ELSE -t.amount_minor END), 0),
+		       a.archived
 		FROM accounts a LEFT JOIN transactions t ON t.account_id = a.id
-		WHERE a.archived = 0
-		GROUP BY a.id ORDER BY a.name`)
+		WHERE (? = 1 OR a.archived = 0)
+		GROUP BY a.id ORDER BY a.archived, a.name`, all)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +102,7 @@ func (s *Store) ListAccounts() ([]Account, error) {
 	out := []Account{}
 	for rows.Next() {
 		var a Account
-		if err := rows.Scan(&a.ID, &a.Name, &a.Kind, &a.CurrencyCode, &a.OpeningMinor, &a.BalanceMinor); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Kind, &a.CurrencyCode, &a.OpeningMinor, &a.BalanceMinor, &a.Archived); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -114,20 +128,28 @@ type Transaction struct {
 }
 
 func (s *Store) CreateTransaction(t Transaction) (Transaction, error) {
-	// A transaction linked to a budget must use the same currency as that budget.
-	if t.BudgetID != nil {
-		var accCur, budCur string
-		err := s.DB.QueryRow(`SELECT a.currency_code, b.currency_code
-			FROM accounts a, budgets b WHERE a.id = ? AND b.id = ?`, t.AccountID, *t.BudgetID).
-			Scan(&accCur, &budCur)
-		if err != nil {
-			return t, fmt.Errorf("%w: unknown account or budget", ErrInvalid)
-		}
-		if accCur != budCur {
-			return t, fmt.Errorf("%w: account currency %s differs from budget currency %s", ErrInvalid, accCur, budCur)
-		}
+	if err := s.checkBudgetCurrency(t.AccountID, t.BudgetID); err != nil {
+		return t, err
 	}
 	return createTransaction(s.DB, t)
+}
+
+// checkBudgetCurrency: a transaction linked to a budget must use the same currency as that budget.
+func (s *Store) checkBudgetCurrency(accountID int64, budgetID *int64) error {
+	if budgetID == nil {
+		return nil
+	}
+	var accCur, budCur string
+	err := s.DB.QueryRow(`SELECT a.currency_code, b.currency_code
+		FROM accounts a, budgets b WHERE a.id = ? AND b.id = ?`, accountID, *budgetID).
+		Scan(&accCur, &budCur)
+	if err != nil {
+		return fmt.Errorf("%w: unknown account or budget", ErrInvalid)
+	}
+	if accCur != budCur {
+		return fmt.Errorf("%w: account currency %s differs from budget currency %s", ErrInvalid, accCur, budCur)
+	}
+	return nil
 }
 
 type execer interface {

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -143,6 +144,220 @@ func TestCalendarProjectsScheduledAndShowsDone(t *testing.T) {
 	}
 	if _, err := s.Calendar("2026-01-01", "2026-12-31", today); err == nil {
 		t.Fatal("huge range should fail")
+	}
+}
+
+func TestAccountUpdateArchiveDelete(t *testing.T) {
+	s := newTestStore(t)
+	a, _ := s.CreateAccount(Account{Name: "A", CurrencyCode: "USD", OpeningMinor: 1000})
+	// Unused account: currency can change and it can be deleted.
+	if u, err := s.UpdateAccount(a.ID, Account{Name: " Main ", Kind: "savings", CurrencyCode: "EUR", OpeningMinor: 2000}); err != nil ||
+		u.Name != "Main" || u.CurrencyCode != "EUR" || u.BalanceMinor != 2000 {
+		t.Fatalf("update: %+v %v", u, err)
+	}
+	if _, err := s.UpdateAccount(9999, Account{Name: "x", CurrencyCode: "USD"}); err != ErrNotFound {
+		t.Fatalf("missing = %v", err)
+	}
+	b, _ := s.CreateAccount(Account{Name: "B", CurrencyCode: "USD"})
+	if err := s.DeleteAccount(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAccount(b.ID); err != ErrNotFound {
+		t.Fatalf("second delete = %v", err)
+	}
+
+	// With history: currency locked, delete conflicts, archive works (after removing schedules).
+	s.CreateTransaction(Transaction{AccountID: a.ID, Kind: "expense", AmountMinor: 500})
+	p, _ := s.CreateScheduledPayment(ScheduledPayment{AccountID: a.ID, Name: "Rent", AmountMinor: 100, Frequency: "monthly", NextDueOn: "2026-03-01"})
+	if _, err := s.UpdateAccount(a.ID, Account{Name: "Main", CurrencyCode: "USD"}); err == nil || errors.Is(err, ErrConflict) {
+		t.Fatalf("currency lock should be ErrInvalid, got %v", err)
+	}
+	if err := s.DeleteAccount(a.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("delete in use = %v", err)
+	}
+	if _, err := s.UpdateAccount(a.ID, Account{Name: "Main", CurrencyCode: "EUR", Archived: true}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("archive with active schedule = %v", err)
+	}
+	s.DeleteScheduledPayment(p.ID)
+	u, err := s.UpdateAccount(a.ID, Account{Name: "Main", CurrencyCode: "EUR", OpeningMinor: 2000, Archived: true})
+	if err != nil || !u.Archived {
+		t.Fatalf("archive: %+v %v", u, err)
+	}
+	if act, _ := s.ListAccounts(); len(act) != 0 {
+		t.Fatalf("archived account still active: %+v", act)
+	}
+	if all, _ := s.ListAllAccounts(); len(all) != 1 || all[0].BalanceMinor != 1500 {
+		t.Fatalf("all accounts: %+v", all)
+	}
+	if u, _ := s.UpdateAccount(a.ID, Account{Name: "Main", CurrencyCode: "EUR", OpeningMinor: 2000}); u.Archived {
+		t.Fatal("restore failed")
+	}
+}
+
+func TestTransactionUpdateDelete(t *testing.T) {
+	s := newTestStore(t)
+	usd, _ := s.CreateAccount(Account{Name: "USD", CurrencyCode: "USD", OpeningMinor: 10000})
+	eur, _ := s.CreateAccount(Account{Name: "EUR", CurrencyCode: "EUR"})
+	res, _ := s.DB.Exec(`INSERT INTO budgets (name, currency_code, limit_minor, period_start, period_end)
+		VALUES ('B','USD',9999,'2026-03-01','2026-03-31')`)
+	bid, _ := res.LastInsertId()
+
+	tx, _ := s.CreateTransaction(Transaction{AccountID: usd.ID, Kind: "expense", AmountMinor: 1000, OccurredOn: "2026-03-02"})
+	u, err := s.UpdateTransaction(tx.ID, Transaction{AccountID: usd.ID, BudgetID: &bid, Kind: "income", AmountMinor: 2500,
+		Description: "Refund", OccurredOn: "2026-03-09"})
+	if err != nil || u.Kind != "income" || u.AmountMinor != 2500 || u.OccurredOn != "2026-03-09" || u.BudgetID == nil {
+		t.Fatalf("update: %+v %v", u, err)
+	}
+	for name, bad := range map[string]Transaction{
+		"zero amount":  {AccountID: usd.ID, Kind: "expense", AmountMinor: 0},
+		"bad kind":     {AccountID: usd.ID, Kind: "transfer", AmountMinor: 1},
+		"bad date":     {AccountID: usd.ID, Kind: "expense", AmountMinor: 1, OccurredOn: "03/02/2026"},
+		"budget curr":  {AccountID: eur.ID, BudgetID: &bid, Kind: "expense", AmountMinor: 1},
+		"unknown acct": {AccountID: 9999, Kind: "expense", AmountMinor: 1},
+	} {
+		if _, err := s.UpdateTransaction(tx.ID, bad); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+	if _, err := s.UpdateTransaction(9999, Transaction{AccountID: usd.ID, Kind: "expense", AmountMinor: 1}); err != ErrNotFound {
+		t.Fatalf("missing = %v", err)
+	}
+	if err := s.DeleteTransaction(tx.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteTransaction(tx.ID); err != ErrNotFound {
+		t.Fatalf("second delete = %v", err)
+	}
+}
+
+func TestTransferEditDeleteAsPair(t *testing.T) {
+	s := newTestStore(t)
+	a, _ := s.CreateAccount(Account{Name: "A", CurrencyCode: "USD", OpeningMinor: 10000})
+	b, _ := s.CreateAccount(Account{Name: "B", CurrencyCode: "USD"})
+	s.CreateTransfer(Transfer{FromAccountID: a.ID, ToAccountID: b.ID, AmountMinor: 4000, OccurredOn: "2026-03-05"})
+	legs, _ := s.ListTransactions(0, 10)
+	leg := legs[0]
+
+	if _, err := s.UpdateTransaction(leg.ID, Transaction{AccountID: b.ID + 1, Kind: leg.Kind, AmountMinor: 1}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("changing transfer account = %v", err)
+	}
+	if _, err := s.UpdateTransaction(leg.ID, Transaction{AmountMinor: 1500, Description: "Rent share", OccurredOn: "2026-03-06"}); err != nil {
+		t.Fatal(err)
+	}
+	accs, _ := s.ListAccounts()
+	if accs[0].BalanceMinor != 8500 || accs[1].BalanceMinor != 1500 {
+		t.Fatalf("both legs should update: %+v", accs)
+	}
+	if err := s.DeleteTransaction(leg.ID); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := s.ListTransactions(0, 10); len(left) != 0 {
+		t.Fatalf("both legs should be deleted: %+v", left)
+	}
+}
+
+func TestDeleteAppliedPaymentRewindsSchedule(t *testing.T) {
+	s := newTestStore(t)
+	a, _ := s.CreateAccount(Account{Name: "A", CurrencyCode: "USD"})
+	m, _ := s.CreateScheduledPayment(ScheduledPayment{AccountID: a.ID, Name: "Rent", AmountMinor: 900, Frequency: "monthly", NextDueOn: "2026-03-01"})
+	one, _ := s.CreateScheduledPayment(ScheduledPayment{AccountID: a.ID, Name: "Tax", AmountMinor: 700, Frequency: "once", NextDueOn: "2026-03-10"})
+
+	t1, _ := s.ApplyPayment(m.ID, "2026-03-01")
+	t2, _ := s.ApplyPayment(m.ID, "2026-04-01") // schedule now at 2026-05-01
+	t3, _ := s.ApplyPayment(one.ID, "2026-03-10")
+	nextOf := func(id int64) string {
+		for _, p := range mustList(t, s) {
+			if p.ID == id {
+				return p.NextDueOn
+			}
+		}
+		return "(inactive)"
+	}
+	if nextOf(one.ID) != "(inactive)" {
+		t.Fatal("once payment should be inactive after applying")
+	}
+
+	// Deleting the latest application rewinds; an older one doesn't.
+	if err := s.DeleteTransaction(t1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := nextOf(m.ID); got != "2026-05-01" {
+		t.Fatalf("older delete moved schedule: %s", got)
+	}
+	if err := s.DeleteTransaction(t2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := nextOf(m.ID); got != "2026-04-01" {
+		t.Fatalf("latest delete should rewind to 2026-04-01, got %s", got)
+	}
+	if err := s.DeleteTransaction(t3.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := nextOf(one.ID); got != "2026-03-10" {
+		t.Fatalf("one-off should reactivate, got %s", got)
+	}
+}
+
+func mustList(t *testing.T, s *Store) []ScheduledPayment {
+	t.Helper()
+	l, err := s.ListScheduledPayments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func TestScheduledUpdateDelete(t *testing.T) {
+	s := newTestStore(t)
+	a, _ := s.CreateAccount(Account{Name: "A", CurrencyCode: "USD"})
+	p, _ := s.CreateScheduledPayment(ScheduledPayment{AccountID: a.ID, Name: "Rent", AmountMinor: 900, Frequency: "monthly", NextDueOn: "2026-03-10"})
+
+	u, err := s.UpdateScheduledPayment(p.ID, ScheduledPayment{AccountID: a.ID, Name: " Rent 2 ", AmountMinor: 950,
+		Frequency: "weekly", NextDueOn: "2026-03-12", RemindDaysBefore: 5})
+	if err != nil || u.Name != "Rent 2" || u.Frequency != "weekly" {
+		t.Fatalf("update: %+v %v", u, err)
+	}
+	for name, bad := range map[string]ScheduledPayment{
+		"no name":  {AccountID: a.ID, AmountMinor: 1, Frequency: "monthly", NextDueOn: "2026-03-12"},
+		"freq":     {AccountID: a.ID, Name: "x", AmountMinor: 1, Frequency: "daily", NextDueOn: "2026-03-12"},
+		"date":     {AccountID: a.ID, Name: "x", AmountMinor: 1, Frequency: "monthly", NextDueOn: "tomorrow"},
+		"remind":   {AccountID: a.ID, Name: "x", AmountMinor: 1, Frequency: "monthly", NextDueOn: "2026-03-12", RemindDaysBefore: 99},
+		"bad acct": {AccountID: 9999, Name: "x", AmountMinor: 1, Frequency: "monthly", NextDueOn: "2026-03-12"},
+	} {
+		if _, err := s.UpdateScheduledPayment(p.ID, bad); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+	}
+	if _, err := s.UpdateScheduledPayment(9999, u); err != ErrNotFound {
+		t.Fatalf("missing = %v", err)
+	}
+
+	// A reminder generated for the old due date must not show after changing it.
+	s.GenerateReminders(time.Date(2026, 3, 11, 0, 0, 0, 0, time.UTC))
+	if r, _ := s.PendingReminders(); len(r) != 1 {
+		t.Fatalf("reminders = %d", len(r))
+	}
+	s.UpdateScheduledPayment(p.ID, ScheduledPayment{AccountID: a.ID, Name: "Rent 2", AmountMinor: 950, Frequency: "weekly", NextDueOn: "2026-06-01"})
+	if r, _ := s.PendingReminders(); len(r) != 0 {
+		t.Fatalf("stale reminder shown: %+v", r)
+	}
+
+	// No history: hard delete. With history: deactivated, history kept.
+	if err := s.DeleteScheduledPayment(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteScheduledPayment(p.ID); err != ErrNotFound {
+		t.Fatalf("second delete = %v", err)
+	}
+	q, _ := s.CreateScheduledPayment(ScheduledPayment{AccountID: a.ID, Name: "Net", AmountMinor: 100, Frequency: "monthly", NextDueOn: "2026-03-01"})
+	s.ApplyPayment(q.ID, "2026-03-01")
+	if err := s.DeleteScheduledPayment(q.ID); err != nil {
+		t.Fatal(err)
+	}
+	var apps int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM payment_applications WHERE scheduled_payment_id = ?`, q.ID).Scan(&apps)
+	if apps != 1 || len(mustList(t, s)) != 0 {
+		t.Fatalf("history kept? apps=%d active=%d", apps, len(mustList(t, s)))
 	}
 }
 

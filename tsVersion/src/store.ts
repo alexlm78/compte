@@ -16,6 +16,7 @@ export interface Account {
   currency_code: string;
   opening_minor: number;
   balance_minor: number;
+  archived: boolean;
 }
 
 export interface Transaction {
@@ -116,6 +117,11 @@ const isoSeconds = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
 // Custom error class: the HTTP layer maps it to 400 (Go used errors.Is(ErrInvalid)).
 export class InvalidError extends Error {}
 export class NotFoundError extends Error {}
+/** Valid request, but the current state forbids it (e.g. deleting something in use) -> 409. */
+export class ConflictError extends Error {}
+
+const validDate = (d?: string): d is string =>
+  !!d && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d));
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -188,40 +194,191 @@ export class Store {
         currency_code: input.currency_code,
         opening_minor: opening,
         balance_minor: opening,
+        archived: false,
       };
     } catch (e) {
       throw new InvalidError((e as Error).message);
     }
   }
 
+  /** Active (non-archived) accounts. */
   listAccounts(): Account[] {
-    return this.db
+    return this.queryAccounts(false);
+  }
+
+  /** Includes archived accounts. */
+  listAllAccounts(): Account[] {
+    return this.queryAccounts(true);
+  }
+
+  private queryAccounts(includeArchived: boolean): Account[] {
+    const rows = this.db
       .prepare(
         `SELECT a.id, a.name, a.kind, a.currency_code, a.opening_minor,
                 a.opening_minor + COALESCE(SUM(CASE t.kind WHEN 'income' THEN t.amount_minor
-                                                           ELSE -t.amount_minor END), 0) AS balance_minor
+                                                           ELSE -t.amount_minor END), 0) AS balance_minor,
+                a.archived
          FROM accounts a LEFT JOIN transactions t ON t.account_id = a.id
-         WHERE a.archived = 0 GROUP BY a.id ORDER BY a.name`,
+         WHERE (? = 1 OR a.archived = 0) GROUP BY a.id ORDER BY a.archived, a.name`,
       )
-      .all() as unknown as Account[];
+      .all(includeArchived ? 1 : 0) as unknown as (Omit<Account, "archived"> & { archived: number })[];
+    return rows.map((r) => ({ ...r, archived: r.archived === 1 })); // SQLite 0/1 -> boolean, like Go
+  }
+
+  private getAccount(id: number): Account {
+    const a = this.listAllAccounts().find((x) => x.id === id);
+    if (!a) throw new NotFoundError("not found");
+    return a;
+  }
+
+  /** Transactions + scheduled payments (active or not) of an account. */
+  private countRefs(accountId: number): number {
+    const r = this.db
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM transactions WHERE account_id = ?)
+              + (SELECT COUNT(*) FROM scheduled_payments WHERE account_id = ?) AS n`,
+      )
+      .get(accountId, accountId) as { n: number };
+    return r.n;
+  }
+
+  /** Currency is locked once the account has history; archiving needs no active schedules. */
+  updateAccount(id: number, input: Partial<Account>): Account {
+    const name = (input.name ?? "").trim();
+    if (!name || !input.currency_code) throw new InvalidError("name and currency_code required");
+    const cur = this.getAccount(id);
+    if (cur.currency_code !== input.currency_code) {
+      const n = this.countRefs(id);
+      if (n > 0) throw new InvalidError(`cannot change currency: account has ${n} movements or scheduled payments`);
+    }
+    if (input.archived && !cur.archived) {
+      const { n } = this.db
+        .prepare("SELECT COUNT(*) AS n FROM scheduled_payments WHERE account_id = ? AND active = 1")
+        .get(id) as { n: number };
+      if (n > 0) throw new ConflictError(`account has ${n} active scheduled payments; remove them first`);
+    }
+    try {
+      this.db
+        .prepare("UPDATE accounts SET name=?, kind=?, currency_code=?, opening_minor=?, archived=? WHERE id=?")
+        .run(name, input.kind || "checking", input.currency_code, input.opening_minor ?? 0, input.archived ? 1 : 0, id);
+    } catch (e) {
+      throw new InvalidError((e as Error).message);
+    }
+    return this.getAccount(id);
+  }
+
+  /** Only accounts with no history can be deleted; otherwise archive instead. */
+  deleteAccount(id: number): void {
+    this.getAccount(id);
+    const n = this.countRefs(id);
+    if (n > 0) throw new ConflictError(`account has ${n} movements or scheduled payments; archive it instead`);
+    this.db.prepare("DELETE FROM accounts WHERE id = ?").run(id);
   }
 
   // ---- transactions ----
+  /** A transaction linked to a budget must use the same currency as that budget. */
+  private checkBudgetCurrency(accountId: number, budgetId: number | null | undefined): void {
+    if (budgetId == null) return;
+    const row = this.db
+      .prepare(
+        `SELECT a.currency_code AS acc, b.currency_code AS bud
+         FROM accounts a, budgets b WHERE a.id = ? AND b.id = ?`,
+      )
+      .get(accountId, budgetId) as { acc: string; bud: string } | undefined;
+    if (!row) throw new InvalidError("unknown account or budget");
+    if (row.acc !== row.bud) {
+      throw new InvalidError(`account currency ${row.acc} differs from budget currency ${row.bud}`);
+    }
+  }
+
+  private getTransaction(id: number): Transaction {
+    const t = this.db
+      .prepare(
+        `SELECT id, account_id, category_id, budget_id, kind, amount_minor, description, occurred_on,
+                transfer_group, CASE WHEN transfer_group IS NOT NULL THEN 'transfer' ELSE kind END AS type
+         FROM transactions WHERE id = ?`,
+      )
+      .get(id) as unknown as Transaction | undefined;
+    if (!t) throw new NotFoundError("not found");
+    return t;
+  }
+
+  /** Transfer legs are edited as a pair: only amount, date and description can change. */
+  updateTransaction(id: number, input: Partial<Transaction>): Transaction {
+    const cur = this.getTransaction(id);
+    const amount = input.amount_minor ?? 0;
+    if (!Number.isInteger(amount) || amount <= 0) throw new InvalidError("amount_minor must be > 0");
+    const date = input.occurred_on || cur.occurred_on;
+    if (!validDate(date)) throw new InvalidError("occurred_on must be YYYY-MM-DD");
+
+    if (cur.transfer_group) {
+      if ((input.account_id && input.account_id !== cur.account_id) || (input.kind && input.kind !== cur.kind)) {
+        throw new InvalidError("a transfer's accounts can't be changed; delete it and create a new one");
+      }
+      this.db
+        .prepare("UPDATE transactions SET amount_minor=?, description=?, occurred_on=? WHERE transfer_group=?")
+        .run(amount, input.description ?? "", date, cur.transfer_group);
+      return this.getTransaction(id);
+    }
+
+    const kind = input.kind;
+    if (kind !== "expense" && kind !== "income" && kind !== "payment") {
+      throw new InvalidError("kind must be expense, income or payment");
+    }
+    const accountId = input.account_id ?? 0;
+    this.checkBudgetCurrency(accountId, input.budget_id);
+    try {
+      this.db
+        .prepare(
+          `UPDATE transactions SET account_id=?, category_id=?, budget_id=?, kind=?,
+                  amount_minor=?, description=?, occurred_on=? WHERE id=?`,
+        )
+        .run(accountId, input.category_id ?? null, input.budget_id ?? null, kind, amount, input.description ?? "", date, id);
+    } catch (e) {
+      throw new InvalidError((e as Error).message);
+    }
+    return this.getTransaction(id);
+  }
+
+  /**
+   * Both legs of a transfer go together. If it came from applying a scheduled payment, the
+   * application is removed and the schedule rewinds to that due date (when it was the latest).
+   */
+  deleteTransaction(id: number): void {
+    const cur = this.getTransaction(id);
+    this.db.exec("BEGIN");
+    try {
+      if (cur.transfer_group) {
+        this.db.prepare("DELETE FROM transactions WHERE transfer_group = ?").run(cur.transfer_group);
+      } else {
+        const app = this.db
+          .prepare("SELECT scheduled_payment_id AS sp, due_on FROM payment_applications WHERE transaction_id = ?")
+          .get(id) as { sp: number; due_on: string } | undefined;
+        if (app) {
+          this.db.prepare("DELETE FROM payment_applications WHERE transaction_id = ?").run(id);
+          const sp = this.db
+            .prepare("SELECT frequency, next_due_on, active FROM scheduled_payments WHERE id = ?")
+            .get(app.sp) as { frequency: Frequency; next_due_on: string; active: number } | undefined;
+          if (sp) {
+            const [next] = nextDue(app.due_on, sp.frequency);
+            const latest = sp.frequency === "once" ? sp.active === 0 : sp.next_due_on === next;
+            if (latest) {
+              this.db.prepare("UPDATE scheduled_payments SET next_due_on = ?, active = 1 WHERE id = ?").run(app.due_on, app.sp);
+            }
+          }
+        }
+        this.db.prepare("DELETE FROM transactions WHERE id = ?").run(id);
+      }
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
   createTransaction(input: Partial<Transaction>): Transaction {
     if (!input.amount_minor || input.amount_minor <= 0) throw new InvalidError("amount_minor must be > 0");
-    // A transaction linked to a budget must use the same currency as that budget.
-    if (input.budget_id != null) {
-      const row = this.db
-        .prepare(
-          `SELECT a.currency_code AS acc, b.currency_code AS bud
-           FROM accounts a, budgets b WHERE a.id = ? AND b.id = ?`,
-        )
-        .get(input.account_id ?? 0, input.budget_id) as { acc: string; bud: string } | undefined;
-      if (!row) throw new InvalidError("unknown account or budget");
-      if (row.acc !== row.bud) {
-        throw new InvalidError(`account currency ${row.acc} differs from budget currency ${row.bud}`);
-      }
-    }
+    this.checkBudgetCurrency(input.account_id ?? 0, input.budget_id);
     const t = {
       account_id: input.account_id ?? 0,
       category_id: input.category_id ?? null,
@@ -341,7 +498,7 @@ export class Store {
       .all(from, to) as unknown as Omit<CalendarEvent, "status">[];
     const out: CalendarEvent[] = done.map((e) => ({ ...e, status: "done" as const }));
 
-    const currency = new Map(this.listAccounts().map((a) => [a.id, a.currency_code]));
+    const currency = new Map(this.listAllAccounts().map((a) => [a.id, a.currency_code]));
     const todayStr = now.toISOString().slice(0, 10);
     for (const p of this.listScheduledPayments()) {
       let due = p.next_due_on;
@@ -496,19 +653,70 @@ export class Store {
   }
 
   // ---- scheduled payments ----
-  createScheduledPayment(input: Partial<ScheduledPayment>): ScheduledPayment {
-    if (!input.name || !input.amount_minor || input.amount_minor <= 0 || !input.next_due_on) {
-      throw new InvalidError("name, amount_minor, next_due_on required");
+  /** Shared by create and update: normalizes and validates, throws InvalidError. */
+  private validateScheduled(input: Partial<ScheduledPayment>) {
+    const name = (input.name ?? "").trim();
+    const amount = input.amount_minor ?? 0;
+    if (!name || !Number.isInteger(amount) || amount <= 0) throw new InvalidError("name and amount_minor (> 0) required");
+    const frequency = input.frequency ?? "monthly";
+    if (!["once", "weekly", "monthly", "yearly"].includes(frequency)) {
+      throw new InvalidError("frequency must be once, weekly, monthly or yearly");
     }
-    const p = {
+    if (!validDate(input.next_due_on)) throw new InvalidError("next_due_on must be YYYY-MM-DD");
+    const remind = input.remind_days_before || 3; // 0/omitted -> default, like the Go version
+    if (remind < 0 || remind > 60) throw new InvalidError("remind_days_before must be between 1 and 60");
+    return {
       account_id: input.account_id ?? 0,
       category_id: input.category_id ?? null,
-      name: input.name,
-      amount_minor: input.amount_minor,
-      frequency: input.frequency ?? "monthly",
-      next_due_on: input.next_due_on,
-      remind_days_before: input.remind_days_before || 3,
+      name,
+      amount_minor: amount,
+      frequency: frequency as Frequency,
+      next_due_on: input.next_due_on!,
+      remind_days_before: remind,
     };
+  }
+
+  updateScheduledPayment(id: number, input: Partial<ScheduledPayment>): ScheduledPayment {
+    const p = this.validateScheduled(input);
+    try {
+      const r = this.db
+        .prepare(
+          `UPDATE scheduled_payments SET account_id=?, category_id=?, name=?, amount_minor=?,
+                  frequency=?, next_due_on=?, remind_days_before=? WHERE id=? AND active=1`,
+        )
+        .run(p.account_id, p.category_id, p.name, p.amount_minor, p.frequency, p.next_due_on, p.remind_days_before, id);
+      if (r.changes === 0) throw new NotFoundError("not found");
+    } catch (e) {
+      if (e instanceof NotFoundError) throw e;
+      throw new InvalidError((e as Error).message);
+    }
+    return { id, active: 1, ...p };
+  }
+
+  /** Hard delete when it has no payment history; otherwise deactivate so history keeps its reference. */
+  deleteScheduledPayment(id: number): void {
+    this.db.exec("BEGIN");
+    try {
+      const live = this.db.prepare("SELECT 1 FROM scheduled_payments WHERE id = ? AND active = 1").get(id);
+      if (!live) throw new NotFoundError("not found");
+      const { n } = this.db
+        .prepare("SELECT COUNT(*) AS n FROM payment_applications WHERE scheduled_payment_id = ?")
+        .get(id) as { n: number };
+      if (n > 0) {
+        this.db.prepare("UPDATE scheduled_payments SET active = 0 WHERE id = ?").run(id);
+      } else {
+        this.db.prepare("DELETE FROM reminders WHERE scheduled_payment_id = ?").run(id);
+        this.db.prepare("DELETE FROM scheduled_payments WHERE id = ?").run(id);
+      }
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
+  createScheduledPayment(input: Partial<ScheduledPayment>): ScheduledPayment {
+    const p = this.validateScheduled(input);
     try {
       const r = this.db
         .prepare(
@@ -581,7 +789,7 @@ export class Store {
       .prepare(
         `SELECT r.id, r.scheduled_payment_id, p.name, r.due_on, r.remind_on
          FROM reminders r JOIN scheduled_payments p ON p.id = r.scheduled_payment_id
-         WHERE r.dismissed_at IS NULL
+         WHERE r.dismissed_at IS NULL AND p.active = 1 AND r.due_on = p.next_due_on
            AND NOT EXISTS (SELECT 1 FROM payment_applications a
                            WHERE a.scheduled_payment_id = r.scheduled_payment_id AND a.due_on = r.due_on)
          ORDER BY r.due_on`,

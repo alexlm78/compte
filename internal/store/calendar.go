@@ -170,7 +170,7 @@ func (s *Store) Calendar(from, to string, today time.Time) ([]CalendarEvent, err
 		return nil, err
 	}
 	cur := map[int64]string{}
-	accs, err := s.ListAccounts()
+	accs, err := s.ListAllAccounts()
 	if err != nil {
 		return nil, err
 	}

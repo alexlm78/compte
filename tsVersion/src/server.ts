@@ -4,7 +4,7 @@ import { logger } from "hono/logger";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { InvalidError, NotFoundError, type Store, type User } from "./store.js";
+import { ConflictError, InvalidError, NotFoundError, type Store, type User } from "./store.js";
 import {
   SESSION_TTL_MS, Throttle, burnTime, checkPassword, hashPassword, hashToken, newToken, validateNewPassword,
 } from "./auth.js";
@@ -61,6 +61,7 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
   app.onError((err, c) => {
     if (err instanceof InvalidError) return c.json({ error: err.message }, 400);
     if (err instanceof NotFoundError) return c.json({ error: err.message }, 404);
+    if (err instanceof ConflictError) return c.json({ error: err.message }, 409);
     console.error(err);
     return c.json({ error: "internal error" }, 500);
   });
@@ -147,8 +148,13 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
   });
 
   app.get("/api/currencies", (c) => c.json(store.listCurrencies()));
-  app.get("/api/accounts", (c) => c.json(store.listAccounts()));
+  app.get("/api/accounts", (c) => c.json(c.req.query("all") === "1" ? store.listAllAccounts() : store.listAccounts()));
   app.post("/api/accounts", async (c) => c.json(store.createAccount(await c.req.json()), 201));
+  app.put("/api/accounts/:id", async (c) => c.json(store.updateAccount(Number(c.req.param("id")), await c.req.json())));
+  app.delete("/api/accounts/:id", (c) => {
+    store.deleteAccount(Number(c.req.param("id")));
+    return c.body(null, 204);
+  });
 
   app.get("/api/transactions", (c) =>
     c.json(
@@ -168,6 +174,13 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
     return c.json(store.setKindColor(c.req.param("kind"), body.color ?? ""));
   });
   app.post("/api/transactions", async (c) => c.json(store.createTransaction(await c.req.json()), 201));
+  app.put("/api/transactions/:id", async (c) =>
+    c.json(store.updateTransaction(Number(c.req.param("id")), await c.req.json())),
+  );
+  app.delete("/api/transactions/:id", (c) => {
+    store.deleteTransaction(Number(c.req.param("id")));
+    return c.body(null, 204);
+  });
 
   app.get("/api/categories", (c) => c.json(store.listCategories()));
   app.post("/api/categories", async (c) => c.json(store.createCategory(await c.req.json()), 201));
@@ -191,6 +204,13 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
 
   app.get("/api/scheduled-payments", (c) => c.json(store.listScheduledPayments()));
   app.post("/api/scheduled-payments", async (c) => c.json(store.createScheduledPayment(await c.req.json()), 201));
+  app.put("/api/scheduled-payments/:id", async (c) =>
+    c.json(store.updateScheduledPayment(Number(c.req.param("id")), await c.req.json())),
+  );
+  app.delete("/api/scheduled-payments/:id", (c) => {
+    store.deleteScheduledPayment(Number(c.req.param("id")));
+    return c.body(null, 204);
+  });
   app.post("/api/scheduled-payments/:id/apply", async (c) => {
     const id = Number(c.req.param("id"));
     if (!Number.isInteger(id)) return c.json({ error: "bad id" }, 400);
