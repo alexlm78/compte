@@ -149,6 +149,24 @@
         <div class="card">
           <h2>Monedas</h2>
           <ul id="currency-list"><li class="muted">Cargando…</li></ul>
+          <details>
+            <summary>Nueva moneda</summary>
+            <form id="form-currency" class="form">
+              <label>Código (ISO 4217) <input name="code" required minlength="3" maxlength="3" pattern="[A-Za-z]{3}" placeholder="JPY"></label>
+              <label>Nombre <input name="name" required maxlength="60"></label>
+              <label>Decimales
+                <select name="minor_unit">
+                  <option value="0">0</option>
+                  <option value="1">1</option>
+                  <option value="2" selected>2</option>
+                  <option value="3">3</option>
+                  <option value="4">4</option>
+                </select>
+              </label>
+              <button type="submit">Crear moneda</button>
+              <button type="button" class="secondary" data-cancel-edit hidden>Cancelar</button>
+            </form>
+          </details>
         </div>
       </section>
 

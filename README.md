@@ -79,6 +79,9 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 | POST | `/api/logout` | |
 | GET | `/api/me` | current user |
 | POST | `/api/password` | `{current_password, new_password}`; min 10 chars; revokes other sessions |
+| GET/POST | `/api/currencies` | list with usage counts (`accounts`, `budgets`, `scheduled`, `transactions`); create `{code, name, minor_unit}` (code = 3 letters, 0–4 decimals) |
+| PUT | `/api/currencies/{code}` | edit `{name, minor_unit}`; code is fixed; decimals locked (409) while accounts or budgets use it |
+| DELETE | `/api/currencies/{code}` | 409 while any account or budget uses it |
 | GET/POST | `/api/accounts` | balance = opening + income − expenses/payments; `?all=1` includes archived |
 | PUT | `/api/accounts/{id}` | edit; `archived: true/false` archives/restores; currency locked once it has history |
 | DELETE | `/api/accounts/{id}` | 409 if it has movements or scheduled payments (archive instead) |
@@ -103,4 +106,4 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 
 ## Roadmap
 
-Budgets/categories CRUD endpoints, currency conversion, auth, edit/delete, UI forms.
+Budgets/categories CRUD endpoints, currency management, auth, edit/delete, UI forms. Next: currency conversion.

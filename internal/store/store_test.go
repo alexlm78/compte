@@ -460,6 +460,77 @@ func TestCategoriesAndBudgetsCRUD(t *testing.T) {
 	}
 }
 
+func TestCurrencyCRUD(t *testing.T) {
+	s := newTestStore(t)
+	two, zero := 2, 0
+
+	c, err := s.CreateCurrency(CurrencyInput{Code: " jpy ", Name: " Yen ", MinorUnit: &zero})
+	if err != nil || c.Code != "JPY" || c.Name != "Yen" || c.MinorUnit != 0 {
+		t.Fatalf("create: %+v %v", c, err)
+	}
+	if _, err := s.CreateCurrency(CurrencyInput{Code: "JPY", Name: "Yen", MinorUnit: &zero}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate: %v", err)
+	}
+	for _, bad := range []CurrencyInput{
+		{Code: "JP", Name: "x", MinorUnit: &two},
+		{Code: "J1Y", Name: "x", MinorUnit: &two},
+		{Code: "ABC", Name: "", MinorUnit: &two},
+		{Code: "ABC", Name: "x"},
+	} {
+		if _, err := s.CreateCurrency(bad); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%+v should be invalid, got %v", bad, err)
+		}
+	}
+	if _, err := s.CreateCurrency(CurrencyInput{Code: "ABC", Name: "x", MinorUnit: func() *int { n := 5; return &n }()}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("minor_unit 5: %v", err)
+	}
+
+	// unused: decimals and name editable, delete ok
+	c, err = s.UpdateCurrency("JPY", CurrencyInput{Name: "Japanese Yen", MinorUnit: &two})
+	if err != nil || c.Name != "Japanese Yen" || c.MinorUnit != 2 {
+		t.Fatalf("update unused: %+v %v", c, err)
+	}
+
+	// used by an account and a scheduled payment: counts, name ok, decimals locked, delete 409
+	acc, _ := s.CreateAccount(Account{Name: "Yen", CurrencyCode: "JPY"})
+	if _, err := s.CreateScheduledPayment(ScheduledPayment{Name: "Rent", AccountID: acc.ID, AmountMinor: 1000, NextDueOn: "2030-01-01"}); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := s.ListCurrencies()
+	for _, l := range list {
+		if l.Code == "JPY" && (l.Accounts != 1 || l.Scheduled != 1) {
+			t.Fatalf("usage counts: %+v", l)
+		}
+	}
+	if _, err := s.UpdateCurrency("JPY", CurrencyInput{Name: "Yen", MinorUnit: &zero}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("decimals change while used: %v", err)
+	}
+	if _, err := s.UpdateCurrency("JPY", CurrencyInput{Name: "Yen!", MinorUnit: &two}); err != nil {
+		t.Fatalf("rename while used: %v", err)
+	}
+	if err := s.DeleteCurrency("JPY"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("delete used: %v", err)
+	}
+
+	// free it: remove schedule and account, then delete
+	ps, _ := s.ListScheduledPayments()
+	if err := s.DeleteScheduledPayment(ps[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAccount(acc.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteCurrency("JPY"); err != nil {
+		t.Fatalf("delete free: %v", err)
+	}
+	if err := s.DeleteCurrency("JPY"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete twice: %v", err)
+	}
+	if _, err := s.UpdateCurrency("JPY", CurrencyInput{Name: "x", MinorUnit: &two}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update missing: %v", err)
+	}
+}
+
 func TestResetPassword(t *testing.T) {
 	s := newTestStore(t)
 	u, err := s.UserByEmail("alejandro@kreaker.dev")

@@ -21,31 +21,6 @@ type Store struct{ DB *sql.DB }
 
 func New(db *sql.DB) *Store { return &Store{DB: db} }
 
-// ---------- currencies ----------
-
-type Currency struct {
-	Code      string `json:"code"`
-	Name      string `json:"name"`
-	MinorUnit int    `json:"minor_unit"`
-}
-
-func (s *Store) ListCurrencies() ([]Currency, error) {
-	rows, err := s.DB.Query(`SELECT code, name, minor_unit FROM currencies ORDER BY code`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Currency{}
-	for rows.Next() {
-		var c Currency
-		if err := rows.Scan(&c.Code, &c.Name, &c.MinorUnit); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
-}
-
 // ---------- accounts ----------
 
 type Account struct {

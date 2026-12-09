@@ -120,6 +120,17 @@ export class NotFoundError extends Error {}
 /** Valid request, but the current state forbids it (e.g. deleting something in use) -> 409. */
 export class ConflictError extends Error {}
 
+/** Currency plus how much of the app uses it. */
+export interface CurrencyRow {
+  code: string;
+  name: string;
+  minor_unit: number;
+  accounts: number;
+  budgets: number;
+  scheduled: number;
+  transactions: number;
+}
+
 const validDate = (d?: string): d is string =>
   !!d && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d));
 
@@ -172,10 +183,71 @@ export class Store {
   }
 
   // ---- currencies ----
-  listCurrencies(): { code: string; name: string; minor_unit: number }[] {
-    return this.db
-      .prepare("SELECT code, name, minor_unit FROM currencies ORDER BY code")
-      .all() as unknown as { code: string; name: string; minor_unit: number }[];
+  private static readonly CURRENCY_SELECT = `
+    SELECT c.code, c.name, c.minor_unit,
+      (SELECT COUNT(*) FROM accounts a WHERE a.currency_code = c.code) AS accounts,
+      (SELECT COUNT(*) FROM budgets b WHERE b.currency_code = c.code) AS budgets,
+      (SELECT COUNT(*) FROM scheduled_payments p JOIN accounts a ON a.id = p.account_id
+         WHERE a.currency_code = c.code) AS scheduled,
+      (SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE a.currency_code = c.code) AS transactions
+    FROM currencies c`;
+
+  listCurrencies(): CurrencyRow[] {
+    return this.db.prepare(Store.CURRENCY_SELECT + " ORDER BY c.code").all() as unknown as CurrencyRow[];
+  }
+
+  private getCurrency(code: string): CurrencyRow {
+    const row = this.db.prepare(Store.CURRENCY_SELECT + " WHERE c.code = ?").get(code) as unknown as
+      | CurrencyRow
+      | undefined;
+    if (!row) throw new NotFoundError("not found");
+    return row;
+  }
+
+  /** minor_unit must be given explicitly: 0 decimals (JPY) is valid, so no default. */
+  private normalizeCurrency(input: Partial<CurrencyRow>): { name: string; unit: number } {
+    const name = (input.name ?? "").trim();
+    if (!name || name.length > 60) throw new InvalidError("name required (max 60 chars)");
+    const unit = input.minor_unit;
+    if (typeof unit !== "number" || !Number.isInteger(unit) || unit < 0 || unit > 4) {
+      throw new InvalidError("minor_unit must be between 0 and 4");
+    }
+    return { name, unit };
+  }
+
+  createCurrency(input: Partial<CurrencyRow>): CurrencyRow {
+    const code = (input.code ?? "").trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(code)) throw new InvalidError("code must be 3 letters (ISO 4217)");
+    const { name, unit } = this.normalizeCurrency(input);
+    if (this.db.prepare("SELECT 1 FROM currencies WHERE code = ?").get(code)) {
+      throw new ConflictError(`currency ${code} already exists`);
+    }
+    this.db.prepare("INSERT INTO currencies (code, name, minor_unit) VALUES (?,?,?)").run(code, name, unit);
+    return this.getCurrency(code);
+  }
+
+  /** Code never changes. Decimals only while no account or budget uses the currency. */
+  updateCurrency(code: string, input: Partial<CurrencyRow>): CurrencyRow {
+    const cur = this.getCurrency(code);
+    const { name, unit } = this.normalizeCurrency(input);
+    if (unit !== cur.minor_unit && cur.accounts + cur.budgets > 0) {
+      throw new ConflictError(
+        `cannot change decimals: used by ${cur.accounts} accounts and ${cur.budgets} budgets`,
+      );
+    }
+    this.db.prepare("UPDATE currencies SET name = ?, minor_unit = ? WHERE code = ?").run(name, unit, code);
+    return this.getCurrency(code);
+  }
+
+  deleteCurrency(code: string): void {
+    const cur = this.getCurrency(code);
+    if (cur.accounts + cur.budgets > 0) {
+      throw new ConflictError(
+        `currency ${code} is used by ${cur.accounts} accounts and ${cur.budgets} budgets`,
+      );
+    }
+    this.db.prepare("DELETE FROM currencies WHERE code = ?").run(code);
   }
 
   // ---- accounts ----

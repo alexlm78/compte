@@ -148,6 +148,14 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
   });
 
   app.get("/api/currencies", (c) => c.json(store.listCurrencies()));
+  app.post("/api/currencies", async (c) => c.json(store.createCurrency(await c.req.json()), 201));
+  app.put("/api/currencies/:code", async (c) =>
+    c.json(store.updateCurrency(c.req.param("code"), await c.req.json())),
+  );
+  app.delete("/api/currencies/:code", (c) => {
+    store.deleteCurrency(c.req.param("code"));
+    return c.body(null, 204);
+  });
   app.get("/api/accounts", (c) => c.json(c.req.query("all") === "1" ? store.listAllAccounts() : store.listAccounts()));
   app.post("/api/accounts", async (c) => c.json(store.createAccount(await c.req.json()), 201));
   app.put("/api/accounts/:id", async (c) => c.json(store.updateAccount(Number(c.req.param("id")), await c.req.json())));

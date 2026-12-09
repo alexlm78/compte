@@ -4,7 +4,7 @@ const state = {
   currencies: new Map(), accounts: new Map(), budgets: new Map(), categories: new Map(),
   scheduled: new Map(), txs: new Map(), colors: [], events: [], selectedDate: null,
   // id being edited, or null (create mode)
-  editing: { budget: null, category: null, account: null, transaction: null, scheduled: null },
+  editing: { budget: null, category: null, account: null, transaction: null, scheduled: null, currency: null },
 };
 
 const TYPE_LABEL = { payment: "Pago", expense: "Gasto", income: "Depósito", transfer: "Transferencia" };
@@ -148,15 +148,30 @@ function fillSelects(cls, rows, label, optional) {
   });
 }
 
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
 async function loadCurrencies() {
   const list = await api("GET", "/api/currencies");
   state.currencies = new Map(list.map((c) => [c.code, c]));
   document.querySelectorAll("select.currencies").forEach((sel) => {
+    const prev = sel.value;
     sel.innerHTML = list.map((c) => `<option value="${esc(c.code)}">${esc(c.code)} – ${esc(c.name)}</option>`).join("");
+    if (prev && state.currencies.has(prev)) sel.value = prev;
   });
-  $("currency-list").innerHTML = list.map((c) => li(
-    `<strong>${esc(c.code)}</strong> <span class="muted">${esc(c.name)}</span>`,
-    `<span class="muted">${c.minor_unit} decimales</span>`)).join("");
+  $("currency-list").innerHTML = list.length ? list.map((c) => {
+    const usage = [
+      plural(c.accounts, "cuenta", "cuentas"),
+      plural(c.scheduled, "pago programado", "pagos programados"),
+      plural(c.transactions, "movimiento", "movimientos"),
+      plural(c.budgets, "presupuesto", "presupuestos"),
+    ].join(" · ");
+    return li(
+      `<strong>${esc(c.code)}</strong> ${esc(c.name)} <span class="muted">· ${c.minor_unit} decimales<br>${usage}</span>`,
+      `<span class="actions">
+        <button type="button" class="secondary" data-edit-currency="${esc(c.code)}" aria-label="Editar ${esc(c.code)}">✎</button>
+        <button type="button" class="danger" data-del-currency="${esc(c.code)}" aria-label="Eliminar ${esc(c.code)}">×</button>
+      </span>`);
+  }).join("") : empty;
 }
 
 async function loadCategories() {
@@ -296,6 +311,7 @@ async function loadCalendar() {
 
 async function refresh() {
   try {
+    await loadCurrencies(); // first: amounts below format with each currency's decimals
     await Promise.all([loadAccounts(), loadCategories(), loadBudgets()]);
     await Promise.all([loadScheduled(), loadReminders()]);
     await loadCalendar();
@@ -428,6 +444,7 @@ const EDIT_UI = {
   account: { form: "form-account", create: "Crear cuenta", save: "Guardar cuenta" },
   transaction: { form: "form-tx", create: "Registrar", save: "Guardar movimiento" },
   scheduled: { form: "form-scheduled", create: "Programar", save: "Guardar pago" },
+  currency: { form: "form-currency", create: "Crear moneda", save: "Guardar moneda" },
 };
 
 // While editing a transfer leg, accounts and type can't change.
@@ -445,6 +462,10 @@ function setEditMode(kind, id) {
   if (!id) {
     form.reset();
     if (kind === "transaction") lockTransferFields(false);
+  }
+  if (kind === "currency") { // code is the key: fixed once created; decimals unlocked again on reset
+    form.elements.code.readOnly = !!id;
+    if (!id) form.elements.minor_unit.disabled = false;
   }
 }
 
@@ -519,6 +540,26 @@ $("scheduled").addEventListener("click", (ev) => {
   });
 });
 
+$("currency-list").addEventListener("click", (ev) => {
+  const btn = ev.target.closest("[data-edit-currency]");
+  const c = btn && state.currencies.get(btn.dataset.editCurrency);
+  if (!c) return;
+  startEdit("currency", { id: c.code, code: c.code, name: c.name, minor_unit: c.minor_unit });
+  // decimals are locked by the API while accounts or budgets use the currency
+  $("form-currency").elements.minor_unit.disabled = c.accounts + c.budgets > 0;
+});
+
+onSubmit("form-currency", async (f) => {
+  const code = state.editing.currency;
+  // a disabled (locked) select is absent from FormData: keep the stored decimals
+  const unit = f.minor_unit ?? state.currencies.get(code)?.minor_unit;
+  const body = { name: f.name.trim(), minor_unit: Number(unit) };
+  if (code) await api("PUT", `/api/currencies/${encodeURIComponent(code)}`, body);
+  else await api("POST", "/api/currencies", { ...body, code: f.code.trim().toUpperCase() });
+  setEditMode("currency", null);
+  toast(code ? "Moneda actualizada" : "Moneda creada");
+});
+
 onSubmit("form-category", async (f) => {
   const id = state.editing.category;
   await api(id ? "PUT" : "POST", id ? `/api/categories/${id}` : "/api/categories", { name: f.name.trim() });
@@ -559,6 +600,8 @@ onDelete("transactions", "data-del-tx", "/api/transactions", "Movimiento elimina
   "¿Eliminar este movimiento? Si es una transferencia se eliminan ambos lados; si vino de un pago programado, el vencimiento se revierte.");
 onDelete("scheduled", "data-del-scheduled", "/api/scheduled-payments", "Pago programado eliminado",
   "¿Eliminar este pago programado? Los pagos ya aplicados se conservan.");
+onDelete("currency-list", "data-del-currency", "/api/currencies", "Moneda eliminada",
+  "¿Eliminar esta moneda? Solo es posible si ninguna cuenta ni presupuesto la usa.");
 onDelete("categories", "data-del-category", "/api/categories", "Categoría eliminada", "¿Eliminar esta categoría?");
 
 // Accounts: delete when unused; if it has history the API answers 409 and we offer to archive.
@@ -637,6 +680,6 @@ showView();
 syncTxType();
 api("GET", "/api/me")
   .then((u) => { $("user-email").textContent = u.email; })
-  .then(() => Promise.all([loadCurrencies(), loadColors()]))
+  .then(loadColors)
   .then(refresh)
   .catch((e) => toast(e.message, true));

@@ -15,6 +15,38 @@ test("money round trip", () => {
   assert.throws(() => parseMoney("abc"));
 });
 
+test("currency CRUD with usage counts and locks", () => {
+  const s = newStore();
+  const c = s.createCurrency({ code: " jpy ", name: " Yen ", minor_unit: 0 });
+  assert.deepEqual([c.code, c.name, c.minor_unit], ["JPY", "Yen", 0]);
+  assert.throws(() => s.createCurrency({ code: "JPY", name: "Yen", minor_unit: 0 }), ConflictError);
+  for (const bad of [
+    { code: "JP", name: "x", minor_unit: 2 },
+    { code: "J1Y", name: "x", minor_unit: 2 },
+    { code: "ABC", name: "", minor_unit: 2 },
+    { code: "ABC", name: "x" },
+    { code: "ABC", name: "x", minor_unit: 5 },
+  ]) {
+    assert.throws(() => s.createCurrency(bad), InvalidError);
+  }
+  assert.equal(s.updateCurrency("JPY", { name: "Japanese Yen", minor_unit: 2 }).minor_unit, 2);
+
+  const acc = s.createAccount({ name: "Yen", currency_code: "JPY" });
+  s.createScheduledPayment({ name: "Rent", account_id: acc.id, amount_minor: 1000, next_due_on: "2030-01-01" });
+  const used = s.listCurrencies().find((x) => x.code === "JPY");
+  assert.equal(used?.accounts, 1);
+  assert.equal(used?.scheduled, 1);
+  assert.throws(() => s.updateCurrency("JPY", { name: "Yen", minor_unit: 0 }), ConflictError);
+  assert.equal(s.updateCurrency("JPY", { name: "Yen!", minor_unit: 2 }).name, "Yen!");
+  assert.throws(() => s.deleteCurrency("JPY"), ConflictError);
+
+  s.deleteScheduledPayment(s.listScheduledPayments()[0]!.id);
+  s.deleteAccount(acc.id);
+  s.deleteCurrency("JPY");
+  assert.throws(() => s.deleteCurrency("JPY"), NotFoundError);
+  assert.throws(() => s.updateCurrency("JPY", { name: "x", minor_unit: 2 }), NotFoundError);
+});
+
 test("account balance", () => {
   const s = newStore();
   const a = s.createAccount({ name: "Main", currency_code: "USD", opening_minor: 10000 });
