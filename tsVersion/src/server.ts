@@ -151,8 +151,22 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
   app.post("/api/accounts", async (c) => c.json(store.createAccount(await c.req.json()), 201));
 
   app.get("/api/transactions", (c) =>
-    c.json(store.listTransactions(Number(c.req.query("account_id") ?? 0), Number(c.req.query("limit") ?? 100))),
+    c.json(
+      store.listTransactionsRange(
+        Number(c.req.query("account_id") ?? 0),
+        c.req.query("from") ?? "",
+        c.req.query("to") ?? "",
+        Number(c.req.query("limit") ?? 100),
+      ),
+    ),
   );
+  app.post("/api/transfers", async (c) => c.json(store.createTransfer(await c.req.json()), 201));
+  app.get("/api/calendar", (c) => c.json(store.calendar(c.req.query("from") ?? "", c.req.query("to") ?? "")));
+  app.get("/api/colors", (c) => c.json(store.listKindColors()));
+  app.put("/api/colors/:kind", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { color?: string };
+    return c.json(store.setKindColor(c.req.param("kind"), body.color ?? ""));
+  });
   app.post("/api/transactions", async (c) => c.json(store.createTransaction(await c.req.json()), 201));
 
   app.get("/api/categories", (c) => c.json(store.listCategories()));

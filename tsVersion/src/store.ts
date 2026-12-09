@@ -1,5 +1,8 @@
 // Data access layer: the TypeScript twin of internal/store in the Go version.
+import { randomBytes } from "node:crypto";
 import type { DB } from "./db.js";
+
+const MAX_CALENDAR_DAYS = 70;
 
 // ---- Types ----
 // A union of string literals is TS's idiomatic "enum": the compiler rejects anything else.
@@ -24,6 +27,38 @@ export interface Transaction {
   amount_minor: number;
   description: string;
   occurred_on: string;
+  /** Read-only: shared by both legs of a transfer. */
+  transfer_group?: string | null;
+  /** Display type: payment | expense | income | transfer. */
+  type?: DisplayType;
+}
+
+export type DisplayType = TxKind | "transfer";
+
+export interface Transfer {
+  from_account_id: number;
+  to_account_id: number;
+  amount_minor: number;
+  description?: string;
+  occurred_on?: string;
+  transfer_group?: string;
+}
+
+export interface KindColor {
+  kind: DisplayType;
+  color: string;
+}
+
+export interface CalendarEvent {
+  date: string;
+  type: DisplayType;
+  status: "done" | "scheduled" | "overdue";
+  title: string;
+  amount_minor: number;
+  currency_code: string;
+  account_id: number;
+  transaction_id?: number;
+  scheduled_payment_id?: number;
 }
 
 export interface ScheduledPayment {
@@ -203,21 +238,126 @@ export class Store {
            VALUES (?,?,?,?,?,?,?)`,
         )
         .run(t.account_id, t.category_id, t.budget_id, t.kind, t.amount_minor, t.description, t.occurred_on);
-      return { id: Number(r.lastInsertRowid), ...t };
+      return { id: Number(r.lastInsertRowid), ...t, type: t.kind };
     } catch (e) {
       throw new InvalidError((e as Error).message);
     }
   }
 
   listTransactions(accountId = 0, limit = 100): Transaction[] {
+    return this.listTransactionsRange(accountId, "", "", limit);
+  }
+
+  /** Newest first. from/to (YYYY-MM-DD, inclusive) are optional. */
+  listTransactionsRange(accountId = 0, from = "", to = "", limit = 100): Transaction[] {
     const lim = limit > 0 && limit <= 500 ? limit : 100;
     return this.db
       .prepare(
-        `SELECT id, account_id, category_id, budget_id, kind, amount_minor, description, occurred_on
-         FROM transactions WHERE (? = 0 OR account_id = ?)
+        `SELECT id, account_id, category_id, budget_id, kind, amount_minor, description, occurred_on,
+                transfer_group, CASE WHEN transfer_group IS NOT NULL THEN 'transfer' ELSE kind END AS type
+         FROM transactions
+         WHERE (? = 0 OR account_id = ?) AND (? = '' OR occurred_on >= ?) AND (? = '' OR occurred_on <= ?)
          ORDER BY occurred_on DESC, id DESC LIMIT ?`,
       )
-      .all(accountId, accountId, lim) as unknown as Transaction[];
+      .all(accountId, accountId, from, from, to, to, lim) as unknown as Transaction[];
+  }
+
+  // ---- transfers ----
+  /** Two linked transactions (expense out, income in), same currency, atomic. */
+  createTransfer(input: Partial<Transfer>): Transfer {
+    const from = input.from_account_id ?? 0;
+    const to = input.to_account_id ?? 0;
+    const amount = input.amount_minor ?? 0;
+    if (from === to) throw new InvalidError("source and destination accounts must differ");
+    if (!Number.isInteger(amount) || amount <= 0) throw new InvalidError("amount_minor must be > 0");
+    const row = this.db
+      .prepare(
+        `SELECT f.currency_code AS fc, d.currency_code AS dc FROM accounts f, accounts d
+         WHERE f.id = ? AND d.id = ? AND f.archived = 0 AND d.archived = 0`,
+      )
+      .get(from, to) as { fc: string; dc: string } | undefined;
+    if (!row) throw new InvalidError("unknown account");
+    if (row.fc !== row.dc) {
+      throw new InvalidError(`transfers between different currencies (${row.fc} → ${row.dc}) are not supported`);
+    }
+    const group = randomBytes(8).toString("hex");
+    const date = input.occurred_on || today();
+    const desc = input.description || "Transferencia";
+    const insert = this.db.prepare(
+      `INSERT INTO transactions (account_id, kind, amount_minor, description, occurred_on, transfer_group)
+       VALUES (?,?,?,?,?,?)`,
+    );
+    this.db.exec("BEGIN");
+    try {
+      insert.run(from, "expense", amount, desc, date, group);
+      insert.run(to, "income", amount, desc, date, group);
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw new InvalidError((e as Error).message);
+    }
+    return { from_account_id: from, to_account_id: to, amount_minor: amount, description: desc, occurred_on: date, transfer_group: group };
+  }
+
+  // ---- kind colors ----
+  listKindColors(): KindColor[] {
+    return this.db
+      .prepare(
+        `SELECT kind, color FROM kind_colors
+         ORDER BY CASE kind WHEN 'payment' THEN 1 WHEN 'expense' THEN 2 WHEN 'income' THEN 3 ELSE 4 END`,
+      )
+      .all() as unknown as KindColor[];
+  }
+
+  setKindColor(kind: string, color: string): KindColor {
+    if (!/^#[0-9a-fA-F]{6}$/.test(color)) throw new InvalidError("color must look like #RRGGBB");
+    const r = this.db.prepare("UPDATE kind_colors SET color = ? WHERE kind = ?").run(color, kind);
+    if (r.changes === 0) throw new NotFoundError("not found");
+    return { kind: kind as DisplayType, color };
+  }
+
+  // ---- calendar ----
+  /**
+   * Done transactions in [from, to] plus scheduled occurrences due in that range
+   * (recurring ones projected). Unpaid occurrences before today are "overdue".
+   */
+  calendar(from: string, to: string, now = new Date()): CalendarEvent[] {
+    const re = /^\d{4}-\d{2}-\d{2}$/;
+    if (!re.test(from) || !re.test(to) || to < from) throw new InvalidError("from/to must be YYYY-MM-DD with from <= to");
+    const days = (Date.parse(to) - Date.parse(from)) / 86_400_000;
+    if (days > MAX_CALENDAR_DAYS) throw new InvalidError(`range too large (max ${MAX_CALENDAR_DAYS} days)`);
+
+    // A transfer appears once (its outgoing leg).
+    const done = this.db
+      .prepare(
+        `SELECT t.occurred_on AS date,
+                CASE WHEN t.transfer_group IS NOT NULL THEN 'transfer' ELSE t.kind END AS type,
+                COALESCE(NULLIF(t.description, ''), t.kind) AS title,
+                t.amount_minor, a.currency_code, a.id AS account_id, t.id AS transaction_id
+         FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE t.occurred_on BETWEEN ? AND ? AND (t.transfer_group IS NULL OR t.kind = 'expense')
+         ORDER BY t.occurred_on, t.id`,
+      )
+      .all(from, to) as unknown as Omit<CalendarEvent, "status">[];
+    const out: CalendarEvent[] = done.map((e) => ({ ...e, status: "done" as const }));
+
+    const currency = new Map(this.listAccounts().map((a) => [a.id, a.currency_code]));
+    const todayStr = now.toISOString().slice(0, 10);
+    for (const p of this.listScheduledPayments()) {
+      let due = p.next_due_on;
+      let active = true;
+      for (let i = 0; active && i < 400 && due <= to; i++) {
+        if (due >= from) {
+          out.push({
+            date: due, type: "payment", status: due < todayStr ? "overdue" : "scheduled", title: p.name,
+            amount_minor: p.amount_minor, currency_code: currency.get(p.account_id) ?? "",
+            account_id: p.account_id, scheduled_payment_id: p.id,
+          });
+        }
+        [due, active] = nextDue(due, p.frequency);
+      }
+    }
+    return out;
   }
 
   // ---- categories ----
@@ -345,7 +485,7 @@ export class Store {
          FROM budgets b
          LEFT JOIN categories c ON c.id = b.category_id
          LEFT JOIN transactions t ON t.budget_id = b.id AND t.kind IN ('expense','payment')
-              AND t.occurred_on BETWEEN b.period_start AND b.period_end
+              AND t.transfer_group IS NULL AND t.occurred_on BETWEEN b.period_start AND b.period_end
          GROUP BY b.id ORDER BY b.period_start DESC, b.id DESC`,
       )
       .all() as unknown as (Budget & { category_name: string | null; spent_minor: number })[];

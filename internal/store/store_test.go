@@ -79,6 +79,92 @@ func TestBudgetOver(t *testing.T) {
 	}
 }
 
+func TestTransferKeepsBalancesAndSkipsBudgets(t *testing.T) {
+	s := newTestStore(t)
+	a, _ := s.CreateAccount(Account{Name: "A", CurrencyCode: "USD", OpeningMinor: 10000})
+	b, _ := s.CreateAccount(Account{Name: "B", CurrencyCode: "USD"})
+	e, _ := s.CreateAccount(Account{Name: "E", CurrencyCode: "EUR"})
+
+	if _, err := s.CreateTransfer(Transfer{FromAccountID: a.ID, ToAccountID: a.ID, AmountMinor: 1}); err == nil {
+		t.Fatal("same account should fail")
+	}
+	if _, err := s.CreateTransfer(Transfer{FromAccountID: a.ID, ToAccountID: e.ID, AmountMinor: 1}); err == nil {
+		t.Fatal("cross-currency should fail")
+	}
+	if _, err := s.CreateTransfer(Transfer{FromAccountID: a.ID, ToAccountID: b.ID, AmountMinor: 4000, OccurredOn: "2026-03-05"}); err != nil {
+		t.Fatal(err)
+	}
+	bal := map[string]int64{}
+	accs, _ := s.ListAccounts()
+	for _, x := range accs {
+		bal[x.Name] = x.BalanceMinor
+	}
+	if bal["A"] != 6000 || bal["B"] != 4000 {
+		t.Fatalf("balances = %v", bal)
+	}
+	txs, _ := s.ListTransactions(0, 10)
+	if len(txs) != 2 || txs[0].Type != "transfer" || txs[0].TransferGroup == nil {
+		t.Fatalf("legs = %+v", txs)
+	}
+	// Transfers don't count as budget spending.
+	res, _ := s.DB.Exec(`INSERT INTO budgets (name, currency_code, limit_minor, period_start, period_end)
+		VALUES ('B','USD',9999,'2026-03-01','2026-03-31')`)
+	bid, _ := res.LastInsertId()
+	s.DB.Exec(`UPDATE transactions SET budget_id = ?`, bid)
+	if bs, _ := s.BudgetStatuses(); bs[0].SpentMinor != 0 {
+		t.Fatalf("transfer counted as spending: %+v", bs[0])
+	}
+}
+
+func TestCalendarProjectsScheduledAndShowsDone(t *testing.T) {
+	s := newTestStore(t)
+	a, _ := s.CreateAccount(Account{Name: "A", CurrencyCode: "USD"})
+	b, _ := s.CreateAccount(Account{Name: "B", CurrencyCode: "USD"})
+	s.CreateTransaction(Transaction{AccountID: a.ID, Kind: "income", AmountMinor: 500, OccurredOn: "2026-03-03"})
+	s.CreateTransfer(Transfer{FromAccountID: a.ID, ToAccountID: b.ID, AmountMinor: 100, OccurredOn: "2026-03-04"})
+	s.CreateScheduledPayment(ScheduledPayment{AccountID: a.ID, Name: "Rent", AmountMinor: 900, Frequency: "weekly", NextDueOn: "2026-02-27"})
+	s.CreateScheduledPayment(ScheduledPayment{AccountID: a.ID, Name: "Tax", AmountMinor: 700, Frequency: "once", NextDueOn: "2026-03-20"})
+
+	today := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	ev, err := s.Calendar("2026-03-01", "2026-03-31", today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := map[string]int{}
+	for _, e := range ev {
+		count[e.Type+"/"+e.Status]++
+	}
+	// weekly Rent from 02-27: 03-06 (overdue), 03-13, 03-20, 03-27 (scheduled); one-off Tax 03-20.
+	want := map[string]int{"income/done": 1, "transfer/done": 1, "payment/overdue": 1, "payment/scheduled": 4}
+	for k, v := range want {
+		if count[k] != v {
+			t.Fatalf("count[%s] = %d, want %d (all: %v)", k, count[k], v, count)
+		}
+	}
+	if _, err := s.Calendar("2026-01-01", "2026-12-31", today); err == nil {
+		t.Fatal("huge range should fail")
+	}
+}
+
+func TestKindColors(t *testing.T) {
+	s := newTestStore(t)
+	cs, _ := s.ListKindColors()
+	if len(cs) != 4 {
+		t.Fatalf("defaults = %v", cs)
+	}
+	if _, err := s.SetKindColor("payment", "#112233"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"red", "#12345", "#GGGGGG", "javascript:x"} {
+		if _, err := s.SetKindColor("payment", bad); err == nil {
+			t.Fatalf("%q should be rejected", bad)
+		}
+	}
+	if _, err := s.SetKindColor("nope", "#112233"); err != ErrNotFound {
+		t.Fatalf("unknown kind = %v", err)
+	}
+}
+
 func TestCategoriesAndBudgetsCRUD(t *testing.T) {
 	s := newTestStore(t)
 	cat, err := s.CreateCategory(Category{Name: " Food "})

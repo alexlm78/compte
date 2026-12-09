@@ -38,6 +38,13 @@ make build   # bin/compte, single static binary
 Env: `COMPTE_ADDR` (default `:8080`), `COMPTE_DB` (default `compte.db`),
 `COMPTE_SECURE_COOKIE=1` (set when serving over HTTPS).
 
+## UI
+
+Dashboard layout: sidebar menu (Panel, Cuentas y monedas, Presupuestos, Categorías, Colores, Seguridad).
+The Panel has a month calendar on the left (dots per day, colored by movement type; filled = done,
+hollow = scheduled, dashed = overdue; click a day to filter) and tabs on the right: Pagos, Cuentas, Programar.
+Colors per type are editable under Colores. Plain ES modules, no build step (`web/static/`).
+
 ## Authentication
 
 All `/api/*` routes except `/api/login` require a session. The UI redirects to `/login.html`.
@@ -50,7 +57,8 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 - Login is throttled (5 failures per email+IP per 15 min), uses one error message for unknown
   email and wrong password, and equalizes timing between both cases.
 - State-changing requests must be `application/json` and same-origin (CSRF guard).
-- If you already have a `compte.db` from before auth, delete it (the seed lives in the initial migration).
+- If you already have a `compte.db` created before auth was added, delete it (the seed lives in migration `0001`).
+  Later schema changes ship as new migrations (e.g. `0002_calendar.sql`) and apply automatically.
 
 ## API
 
@@ -62,7 +70,11 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 | GET | `/api/me` | current user |
 | POST | `/api/password` | `{current_password, new_password}`; min 10 chars; revokes other sessions |
 | GET/POST | `/api/accounts` | balance = opening + income − expenses/payments |
-| GET/POST | `/api/transactions` | `?account_id=&limit=` |
+| GET/POST | `/api/transactions` | `?account_id=&from=&to=&limit=`; each row has `type` (payment/expense/income/transfer) |
+| POST | `/api/transfers` | `{from_account_id, to_account_id, amount_minor}`; same currency; creates two linked legs |
+| GET | `/api/calendar` | `?from=&to=` (max 70 days): done movements + scheduled occurrences (recurring projected; `done`/`scheduled`/`overdue`) |
+| GET | `/api/colors` | color per movement type |
+| PUT | `/api/colors/{kind}` | `{color: "#RRGGBB"}` |
 | GET/POST | `/api/categories` | unique name (case-insensitive) |
 | PUT | `/api/categories/{id}` | rename; 404 if missing, 400 if name taken |
 | DELETE | `/api/categories/{id}` | 400 if still referenced |

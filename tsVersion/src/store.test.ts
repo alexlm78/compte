@@ -75,6 +75,49 @@ test("categories and budgets CRUD with currency check", () => {
   assert.equal(s.listTransactions(usd.id)[0]?.budget_id, null);
 });
 
+test("transfers keep balances and are excluded from budgets", () => {
+  const s = newStore();
+  const a = s.createAccount({ name: "A", currency_code: "USD", opening_minor: 10000 });
+  const b = s.createAccount({ name: "B", currency_code: "USD" });
+  const e = s.createAccount({ name: "E", currency_code: "EUR" });
+  assert.throws(() => s.createTransfer({ from_account_id: a.id, to_account_id: a.id, amount_minor: 1 }));
+  assert.throws(() => s.createTransfer({ from_account_id: a.id, to_account_id: e.id, amount_minor: 1 }));
+  s.createTransfer({ from_account_id: a.id, to_account_id: b.id, amount_minor: 4000, occurred_on: "2026-03-05" });
+  const bal = Object.fromEntries(s.listAccounts().map((x) => [x.name, x.balance_minor]));
+  assert.deepEqual([bal["A"], bal["B"]], [6000, 4000]);
+  const legs = s.listTransactions();
+  assert.equal(legs.length, 2);
+  assert.equal(legs[0]?.type, "transfer");
+  const bud = s.createBudget({
+    name: "B", currency_code: "USD", limit_minor: 9999, period_start: "2026-03-01", period_end: "2026-03-31",
+  });
+  (s as unknown as { db: { exec(q: string): void } }).db.exec(`UPDATE transactions SET budget_id = ${bud.id}`);
+  assert.equal(s.budgetStatuses()[0]?.spent_minor, 0);
+});
+
+test("calendar projects scheduled payments and lists done ones", () => {
+  const s = newStore();
+  const a = s.createAccount({ name: "A", currency_code: "USD" });
+  const b = s.createAccount({ name: "B", currency_code: "USD" });
+  s.createTransaction({ account_id: a.id, kind: "income", amount_minor: 500, occurred_on: "2026-03-03" });
+  s.createTransfer({ from_account_id: a.id, to_account_id: b.id, amount_minor: 100, occurred_on: "2026-03-04" });
+  s.createScheduledPayment({ account_id: a.id, name: "Rent", amount_minor: 900, frequency: "weekly", next_due_on: "2026-02-27" });
+  s.createScheduledPayment({ account_id: a.id, name: "Tax", amount_minor: 700, frequency: "once", next_due_on: "2026-03-20" });
+  const ev = s.calendar("2026-03-01", "2026-03-31", new Date("2026-03-10T12:00:00Z"));
+  const count: Record<string, number> = {};
+  for (const e of ev) count[`${e.type}/${e.status}`] = (count[`${e.type}/${e.status}`] ?? 0) + 1;
+  assert.deepEqual(count, { "income/done": 1, "transfer/done": 1, "payment/overdue": 1, "payment/scheduled": 4 });
+  assert.throws(() => s.calendar("2026-01-01", "2026-12-31"));
+});
+
+test("kind colors validate hex", () => {
+  const s = newStore();
+  assert.equal(s.listKindColors().length, 4);
+  assert.equal(s.setKindColor("payment", "#112233").color, "#112233");
+  for (const bad of ["red", "#12345", "#GGGGGG", "javascript:x"]) assert.throws(() => s.setKindColor("payment", bad));
+  assert.throws(() => s.setKindColor("nope", "#112233"));
+});
+
 test("reminders are idempotent", () => {
   const s = newStore();
   const a = s.createAccount({ name: "Main", currency_code: "USD" });

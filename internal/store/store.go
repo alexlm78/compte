@@ -107,6 +107,10 @@ type Transaction struct {
 	AmountMinor int64  `json:"amount_minor"`
 	Description string `json:"description"`
 	OccurredOn  string `json:"occurred_on"`
+	// Read-only, set by the server: shared by both legs of a transfer.
+	TransferGroup *string `json:"transfer_group,omitempty"`
+	// Type is the display type: payment | expense | income | transfer.
+	Type string `json:"type"`
 }
 
 func (s *Store) CreateTransaction(t Transaction) (Transaction, error) {
@@ -145,17 +149,26 @@ func createTransaction(e execer, t Transaction) (Transaction, error) {
 		return t, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	t.ID, _ = res.LastInsertId()
+	t.TransferGroup, t.Type = nil, t.Kind
 	return t, nil
 }
 
 func (s *Store) ListTransactions(accountID int64, limit int) ([]Transaction, error) {
+	return s.ListTransactionsRange(accountID, "", "", limit)
+}
+
+// ListTransactionsRange lists newest first. from/to (YYYY-MM-DD, inclusive) are optional.
+func (s *Store) ListTransactionsRange(accountID int64, from, to string, limit int) ([]Transaction, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	rows, err := s.DB.Query(`
-		SELECT id, account_id, category_id, budget_id, kind, amount_minor, description, occurred_on
-		FROM transactions WHERE (? = 0 OR account_id = ?)
-		ORDER BY occurred_on DESC, id DESC LIMIT ?`, accountID, accountID, limit)
+		SELECT id, account_id, category_id, budget_id, kind, amount_minor, description, occurred_on,
+		       transfer_group, CASE WHEN transfer_group IS NOT NULL THEN 'transfer' ELSE kind END
+		FROM transactions
+		WHERE (? = 0 OR account_id = ?) AND (? = '' OR occurred_on >= ?) AND (? = '' OR occurred_on <= ?)
+		ORDER BY occurred_on DESC, id DESC LIMIT ?`,
+		accountID, accountID, from, from, to, to, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +177,7 @@ func (s *Store) ListTransactions(accountID int64, limit int) ([]Transaction, err
 	for rows.Next() {
 		var t Transaction
 		if err := rows.Scan(&t.ID, &t.AccountID, &t.CategoryID, &t.BudgetID, &t.Kind,
-			&t.AmountMinor, &t.Description, &t.OccurredOn); err != nil {
+			&t.AmountMinor, &t.Description, &t.OccurredOn, &t.TransferGroup, &t.Type); err != nil {
 			return nil, err
 		}
 		out = append(out, t)

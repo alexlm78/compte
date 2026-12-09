@@ -211,7 +211,7 @@ func (s *Store) BudgetStatuses() ([]BudgetStatus, error) {
 		FROM budgets b
 		LEFT JOIN categories c ON c.id = b.category_id
 		LEFT JOIN transactions t ON t.budget_id = b.id
-		     AND t.kind IN ('expense','payment')
+		     AND t.kind IN ('expense','payment') AND t.transfer_group IS NULL
 		     AND t.occurred_on BETWEEN b.period_start AND b.period_end
 		GROUP BY b.id ORDER BY b.period_start DESC, b.id DESC`)
 	if err != nil {

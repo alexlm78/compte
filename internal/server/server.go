@@ -50,6 +50,10 @@ func New(s *store.Store, opts Options) http.Handler {
 	protected("POST /api/accounts", srv.createAccount)
 	protected("GET /api/transactions", srv.listTransactions)
 	protected("POST /api/transactions", srv.createTransaction)
+	protected("GET /api/calendar", srv.calendar)
+	protected("POST /api/transfers", srv.createTransfer)
+	protected("GET /api/colors", srv.listColors)
+	protected("PUT /api/colors/{kind}", srv.setColor)
 	protected("GET /api/categories", srv.listCategories)
 	protected("POST /api/categories", srv.createCategory)
 	protected("PUT /api/categories/{id}", srv.updateCategory)
@@ -85,7 +89,7 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listTransactions(w http.ResponseWriter, r *http.Request) {
 	acc, _ := strconv.ParseInt(r.URL.Query().Get("account_id"), 10, 64)
 	lim, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	v, err := s.store.ListTransactions(acc, lim)
+	v, err := s.store.ListTransactionsRange(acc, r.URL.Query().Get("from"), r.URL.Query().Get("to"), lim)
 	respond(w, v, err, http.StatusOK)
 }
 

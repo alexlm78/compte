@@ -8,144 +8,213 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header class="bar">
-    <img src="/logo.svg" alt="Compte" height="40">
-    <div class="user">
+<div class="app" id="app">
+
+  <!-- ===== Menu (sidebar) ===== -->
+  <aside class="sidebar" id="sidebar" aria-label="Menú principal">
+    <div class="brand"><img src="/logo-dark.svg" alt="Compte" height="36"></div>
+    <nav>
+      <button type="button" data-view="dashboard">Panel</button>
+      <button type="button" data-view="accounts">Cuentas y monedas</button>
+      <button type="button" data-view="budgets">Presupuestos</button>
+      <button type="button" data-view="categories">Categorías</button>
+      <button type="button" data-view="colors">Colores</button>
+      <button type="button" data-view="security">Seguridad</button>
+    </nav>
+    <div class="side-foot">
       <span id="user-email" class="muted"></span>
       <button type="button" id="logout" class="secondary">Salir</button>
     </div>
-  </header>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
 
-  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div class="content">
+    <header class="topbar">
+      <button type="button" id="menu-toggle" class="secondary icon" aria-label="Abrir menú" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <h1 id="view-title">Panel</h1>
+    </header>
 
-  <main>
-    <section class="card">
-      <h2>Cuentas</h2>
-      <ul id="accounts"><li class="muted">Cargando…</li></ul>
-      <details>
-        <summary>Nueva cuenta</summary>
-        <form id="form-account" class="form">
-          <label>Nombre <input name="name" required maxlength="80"></label>
-          <label>Tipo
-            <select name="kind">
-              <option value="checking">Corriente</option>
-              <option value="savings">Ahorro</option>
-              <option value="cash">Efectivo</option>
-              <option value="credit">Crédito</option>
-              <option value="other">Otra</option>
-            </select>
-          </label>
-          <label>Moneda <select name="currency_code" class="currencies" required></select></label>
-          <label>Saldo inicial <input name="opening" inputmode="decimal" placeholder="0.00" value="0"></label>
-          <button type="submit">Crear cuenta</button>
-        </form>
-      </details>
-    </section>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-    <section class="card">
-      <h2>Transacciones</h2>
-      <ul id="transactions"><li class="muted">Cargando…</li></ul>
-      <details>
-        <summary>Nueva transacción</summary>
-        <form id="form-tx" class="form">
-          <label>Cuenta <select name="account_id" class="account-select" required></select></label>
-          <label>Tipo
-            <select name="kind">
-              <option value="expense">Gasto</option>
-              <option value="income">Ingreso</option>
-              <option value="payment">Pago</option>
-            </select>
-          </label>
-          <label>Monto <input name="amount" inputmode="decimal" placeholder="0.00" required></label>
-          <label>Fecha <input name="occurred_on" type="date"></label>
-          <label>Categoría <select name="category_id" class="category-select"></select></label>
-          <label>Presupuesto <select name="budget_id" class="budget-select"></select></label>
-          <label>Descripción <input name="description" maxlength="200"></label>
-          <button type="submit">Registrar</button>
-        </form>
-      </details>
-    </section>
+    <main>
+      <!-- ===== Dashboard ===== -->
+      <section id="view-dashboard" class="view" data-title="Panel">
+        <div id="reminders-card" class="card reminders" hidden>
+          <h2>Recordatorios</h2>
+          <ul id="reminders"></ul>
+        </div>
 
-    <section class="card">
-      <h2>Presupuestos</h2>
-      <ul id="budgets"><li class="muted">Cargando…</li></ul>
-      <details>
-        <summary>Nuevo presupuesto</summary>
-        <form id="form-budget" class="form">
-          <label>Nombre <input name="name" required maxlength="80"></label>
-          <label>Categoría <select name="category_id" class="category-select"></select></label>
-          <label>Moneda <select name="currency_code" class="currencies" required></select></label>
-          <label>Límite <input name="limit" inputmode="decimal" placeholder="0.00" required></label>
-          <label>Desde <input name="period_start" type="date" required></label>
-          <label>Hasta <input name="period_end" type="date" required></label>
-          <button type="submit">Crear presupuesto</button>
-          <button type="button" class="secondary" data-cancel-edit hidden>Cancelar</button>
-        </form>
-      </details>
-    </section>
+        <div class="dash">
+          <div class="card cal-card">
+            <div id="calendar"></div>
+            <ul id="legend" class="legend" aria-label="Leyenda"></ul>
+          </div>
 
-    <section class="card">
-      <h2>Categorías</h2>
-      <ul id="categories"><li class="muted">Cargando…</li></ul>
-      <details>
-        <summary>Nueva categoría</summary>
-        <form id="form-category" class="form">
-          <label>Nombre <input name="name" required maxlength="60"></label>
-          <button type="submit">Crear categoría</button>
-          <button type="button" class="secondary" data-cancel-edit hidden>Cancelar</button>
-        </form>
-      </details>
-    </section>
+          <div class="card tabs-card">
+            <div class="tablist" role="tablist" aria-label="Secciones del panel">
+              <button type="button" role="tab" id="tab-pay" aria-controls="panel-pay" aria-selected="true" data-tab="pay">Pagos</button>
+              <button type="button" role="tab" id="tab-acc" aria-controls="panel-acc" aria-selected="false" data-tab="acc" tabindex="-1">Cuentas</button>
+              <button type="button" role="tab" id="tab-sch" aria-controls="panel-sch" aria-selected="false" data-tab="sch" tabindex="-1">Programar</button>
+            </div>
 
-    <section class="card">
-      <h2>Pagos programados</h2>
-      <ul id="scheduled"><li class="muted">Cargando…</li></ul>
-      <details>
-        <summary>Nuevo pago programado</summary>
-        <form id="form-scheduled" class="form">
-          <label>Nombre <input name="name" required maxlength="80"></label>
-          <label>Cuenta <select name="account_id" class="account-select" required></select></label>
-          <label>Monto <input name="amount" inputmode="decimal" placeholder="0.00" required></label>
-          <label>Frecuencia
-            <select name="frequency">
-              <option value="monthly">Mensual</option>
-              <option value="weekly">Semanal</option>
-              <option value="yearly">Anual</option>
-              <option value="once">Una vez</option>
-            </select>
-          </label>
-          <label>Próximo vencimiento <input name="next_due_on" type="date" required></label>
-          <label>Recordar (días antes) <input name="remind_days_before" type="number" min="0" max="60" value="3"></label>
-          <button type="submit">Programar</button>
-        </form>
-      </details>
-    </section>
+            <!-- Pagos -->
+            <div role="tabpanel" id="panel-pay" aria-labelledby="tab-pay" class="tabpanel">
+              <h2 id="tx-title">Últimos movimientos</h2>
+              <ul id="transactions"><li class="muted">Cargando…</li></ul>
+              <details>
+                <summary>Nuevo movimiento</summary>
+                <form id="form-tx" class="form">
+                  <label>Tipo
+                    <select name="type" id="tx-type">
+                      <option value="payment">Pago</option>
+                      <option value="expense">Gasto</option>
+                      <option value="income">Depósito</option>
+                      <option value="transfer">Transferencia</option>
+                    </select>
+                  </label>
+                  <label><span id="from-label">Cuenta</span> <select name="account_id" class="account-select" required></select></label>
+                  <label class="transfer-only" hidden>Cuenta destino <select name="to_account_id" class="account-select"></select></label>
+                  <label>Monto <input name="amount" inputmode="decimal" placeholder="0.00" required></label>
+                  <label>Fecha <input name="occurred_on" type="date"></label>
+                  <label class="tx-only">Categoría <select name="category_id" class="category-select"></select></label>
+                  <label class="tx-only">Presupuesto <select name="budget_id" class="budget-select"></select></label>
+                  <label>Descripción <input name="description" maxlength="200"></label>
+                  <button type="submit">Registrar</button>
+                </form>
+              </details>
+            </div>
 
-    <section class="card">
-      <h2>Recordatorios</h2>
-      <ul id="reminders"><li class="muted">Cargando…</li></ul>
-    </section>
+            <!-- Cuentas -->
+            <div role="tabpanel" id="panel-acc" aria-labelledby="tab-acc" class="tabpanel" hidden>
+              <h2>Saldos</h2>
+              <ul id="dash-accounts"><li class="muted">Cargando…</li></ul>
+              <p class="muted hint">Crea o gestiona cuentas en <a href="#/accounts">Cuentas y monedas</a>.</p>
+            </div>
 
-    <section class="card">
-      <h2>Seguridad</h2>
-      <details id="security">
-        <summary>Cambiar contraseña</summary>
-        <form id="form-password" class="form">
-          <label>Contraseña actual
-            <input name="current_password" type="password" autocomplete="current-password" required>
-          </label>
-          <label>Nueva contraseña
-            <input name="new_password" type="password" autocomplete="new-password" minlength="10" maxlength="72" required>
-          </label>
-          <label>Repetir nueva contraseña
-            <input name="confirm_password" type="password" autocomplete="new-password" minlength="10" maxlength="72" required>
-          </label>
-          <p class="muted hint">Mínimo 10 caracteres. Al cambiarla se cerrarán tus otras sesiones.</p>
-          <button type="submit">Cambiar contraseña</button>
-        </form>
-      </details>
-    </section>
-  </main>
-  <script src="/app.js"></script>
+            <!-- Programar -->
+            <div role="tabpanel" id="panel-sch" aria-labelledby="tab-sch" class="tabpanel" hidden>
+              <h2>Pagos programados</h2>
+              <ul id="scheduled"><li class="muted">Cargando…</li></ul>
+              <details>
+                <summary>Programar un pago</summary>
+                <form id="form-scheduled" class="form">
+                  <label>Nombre <input name="name" required maxlength="80"></label>
+                  <label>Cuenta <select name="account_id" class="account-select" required></select></label>
+                  <label>Monto <input name="amount" inputmode="decimal" placeholder="0.00" required></label>
+                  <label>Frecuencia
+                    <select name="frequency">
+                      <option value="monthly">Mensual</option>
+                      <option value="weekly">Semanal</option>
+                      <option value="yearly">Anual</option>
+                      <option value="once">Una vez</option>
+                    </select>
+                  </label>
+                  <label>Próximo vencimiento <input name="next_due_on" type="date" required></label>
+                  <label>Recordar (días antes) <input name="remind_days_before" type="number" min="0" max="60" value="3"></label>
+                  <button type="submit">Programar</button>
+                </form>
+              </details>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== Cuentas y monedas ===== -->
+      <section id="view-accounts" class="view" data-title="Cuentas y monedas" hidden>
+        <div class="card">
+          <h2>Cuentas</h2>
+          <ul id="accounts"><li class="muted">Cargando…</li></ul>
+          <details>
+            <summary>Nueva cuenta</summary>
+            <form id="form-account" class="form">
+              <label>Nombre <input name="name" required maxlength="80"></label>
+              <label>Tipo
+                <select name="kind">
+                  <option value="checking">Corriente</option>
+                  <option value="savings">Ahorro</option>
+                  <option value="cash">Efectivo</option>
+                  <option value="credit">Crédito</option>
+                  <option value="other">Otra</option>
+                </select>
+              </label>
+              <label>Moneda <select name="currency_code" class="currencies" required></select></label>
+              <label>Saldo inicial <input name="opening" inputmode="decimal" placeholder="0.00" value="0"></label>
+              <button type="submit">Crear cuenta</button>
+            </form>
+          </details>
+        </div>
+        <div class="card">
+          <h2>Monedas</h2>
+          <ul id="currency-list"><li class="muted">Cargando…</li></ul>
+        </div>
+      </section>
+
+      <!-- ===== Presupuestos ===== -->
+      <section id="view-budgets" class="view" data-title="Presupuestos" hidden>
+        <div class="card">
+          <ul id="budgets"><li class="muted">Cargando…</li></ul>
+          <details>
+            <summary>Nuevo presupuesto</summary>
+            <form id="form-budget" class="form">
+              <label>Nombre <input name="name" required maxlength="80"></label>
+              <label>Categoría <select name="category_id" class="category-select"></select></label>
+              <label>Moneda <select name="currency_code" class="currencies" required></select></label>
+              <label>Límite <input name="limit" inputmode="decimal" placeholder="0.00" required></label>
+              <label>Desde <input name="period_start" type="date" required></label>
+              <label>Hasta <input name="period_end" type="date" required></label>
+              <button type="submit">Crear presupuesto</button>
+              <button type="button" class="secondary" data-cancel-edit hidden>Cancelar</button>
+            </form>
+          </details>
+        </div>
+      </section>
+
+      <!-- ===== Categorías ===== -->
+      <section id="view-categories" class="view" data-title="Categorías" hidden>
+        <div class="card">
+          <ul id="categories"><li class="muted">Cargando…</li></ul>
+          <details>
+            <summary>Nueva categoría</summary>
+            <form id="form-category" class="form">
+              <label>Nombre <input name="name" required maxlength="60"></label>
+              <button type="submit">Crear categoría</button>
+              <button type="button" class="secondary" data-cancel-edit hidden>Cancelar</button>
+            </form>
+          </details>
+        </div>
+      </section>
+
+      <!-- ===== Colores ===== -->
+      <section id="view-colors" class="view" data-title="Colores" hidden>
+        <div class="card">
+          <h2>Color por tipo de movimiento</h2>
+          <p class="muted hint">Se usa en el calendario y en los listados. Se guarda al elegir el color.</p>
+          <ul id="color-list"></ul>
+        </div>
+      </section>
+
+      <!-- ===== Seguridad ===== -->
+      <section id="view-security" class="view" data-title="Seguridad" hidden>
+        <div class="card">
+          <h2>Cambiar contraseña</h2>
+          <form id="form-password" class="form">
+            <label>Contraseña actual
+              <input name="current_password" type="password" autocomplete="current-password" required>
+            </label>
+            <label>Nueva contraseña
+              <input name="new_password" type="password" autocomplete="new-password" minlength="10" maxlength="72" required>
+            </label>
+            <label>Repetir nueva contraseña
+              <input name="confirm_password" type="password" autocomplete="new-password" minlength="10" maxlength="72" required>
+            </label>
+            <p class="muted hint">Mínimo 10 caracteres. Al cambiarla se cerrarán tus otras sesiones.</p>
+            <button type="submit">Cambiar contraseña</button>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+<script type="module" src="/app.js"></script>
 </body>
 </html>
