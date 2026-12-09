@@ -1,6 +1,7 @@
 // Data access layer: the TypeScript twin of internal/store in the Go version.
 import { randomBytes } from "node:crypto";
 import type { DB } from "./db.js";
+import { RATE_SCALE, convertMinor, formatRate, parseRate } from "./rates.js";
 
 const MAX_CALENDAR_DAYS = 70;
 
@@ -43,6 +44,27 @@ export interface Transfer {
   description?: string;
   occurred_on?: string;
   transfer_group?: string;
+  /** Cross-currency only. In: rate (to per 1 from) and rate_source. Out: rate applied, amount received. */
+  rate?: string;
+  rate_source?: "manual" | "banguat";
+  to_amount_minor?: number;
+}
+
+/** Stored rate: `rate` is units of `to` per 1 `from`; `rate_e8` is the same ×1e8 (internal). */
+export interface ExchangeRate {
+  id: number;
+  from: string;
+  to: string;
+  rate: string;
+  source: "manual" | "banguat";
+  rate_date: string;
+  rate_e8: number;
+}
+
+export type RateInput = Pick<ExchangeRate, "from" | "to" | "rate" | "source" | "rate_date">;
+
+function withRate(r: ExchangeRate): ExchangeRate {
+  return { ...r, rate: formatRate(r.rate_e8) };
 }
 
 export interface KindColor {
@@ -247,7 +269,69 @@ export class Store {
         `currency ${code} is used by ${cur.accounts} accounts and ${cur.budgets} budgets`,
       );
     }
-    this.db.prepare("DELETE FROM currencies WHERE code = ?").run(code);
+    // stored exchange rates are reference data: they go with the currency
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare("DELETE FROM exchange_rates WHERE from_code = ? OR to_code = ?").run(code, code);
+      this.db.prepare("DELETE FROM currencies WHERE code = ?").run(code);
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
+  // ---- exchange rates ----
+  /** Validates and stores a rate (history row). */
+  saveRate(input: Partial<RateInput>): ExchangeRate {
+    const from = (input.from ?? "").trim().toUpperCase();
+    const to = (input.to ?? "").trim().toUpperCase();
+    if (from === to) throw new InvalidError("from and to currencies must differ");
+    let rateE8: number;
+    try {
+      rateE8 = parseRate(input.rate ?? "");
+    } catch (e) {
+      throw new InvalidError((e as Error).message);
+    }
+    const source = input.source || "manual";
+    if (source !== "manual" && source !== "banguat") throw new InvalidError("source must be manual or banguat");
+    const date = input.rate_date || today();
+    if (!validDate(date)) throw new InvalidError("rate_date must be YYYY-MM-DD");
+    const n = (this.db.prepare("SELECT COUNT(*) AS n FROM currencies WHERE code IN (?, ?)").get(from, to) as { n: number }).n;
+    if (n !== 2) throw new InvalidError("unknown currency");
+    const r = this.db
+      .prepare("INSERT INTO exchange_rates (from_code, to_code, rate_e8, source, rate_date) VALUES (?,?,?,?,?)")
+      .run(from, to, rateE8, source, date);
+    return { id: Number(r.lastInsertRowid), from, to, rate: formatRate(rateE8), source, rate_date: date, rate_e8: rateE8 };
+  }
+
+  /** History, newest first. rate_e8 is internal and stripped from the API output. */
+  listRates(): ExchangeRate[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, from_code AS "from", to_code AS "to", rate_e8, source, rate_date
+         FROM exchange_rates ORDER BY rate_date DESC, id DESC LIMIT 200`,
+      )
+      .all() as unknown as ExchangeRate[];
+    return rows.map(withRate);
+  }
+
+  deleteRate(id: number): void {
+    const r = this.db.prepare("DELETE FROM exchange_rates WHERE id = ?").run(id);
+    if (r.changes === 0) throw new NotFoundError("not found");
+  }
+
+  /** Newest stored rate for from→to, or for the reverse pair (inverse = true). Direct wins ties. */
+  private latestRate(from: string, to: string): { rate: ExchangeRate; inverse: boolean } | null {
+    const q = this.db.prepare(
+      `SELECT id, from_code AS "from", to_code AS "to", rate_e8, source, rate_date FROM exchange_rates
+       WHERE from_code = ? AND to_code = ? ORDER BY rate_date DESC, id DESC LIMIT 1`,
+    );
+    const direct = q.get(from, to) as unknown as ExchangeRate | undefined;
+    const rev = q.get(to, from) as unknown as ExchangeRate | undefined;
+    if (!direct && !rev) return null;
+    if (direct && (!rev || direct.rate_date >= rev.rate_date)) return { rate: withRate(direct), inverse: false };
+    return { rate: withRate(rev!), inverse: true };
   }
 
   // ---- accounts ----
@@ -387,9 +471,28 @@ export class Store {
       if ((input.account_id && input.account_id !== cur.account_id) || (input.kind && input.kind !== cur.kind)) {
         throw new InvalidError("a transfer's accounts can't be changed; delete it and create a new one");
       }
-      this.db
-        .prepare("UPDATE transactions SET amount_minor=?, description=?, occurred_on=? WHERE transfer_group=?")
-        .run(amount, input.description ?? "", date, cur.transfer_group);
+      // Same currency: both legs carry the same amount. Different currencies: the
+      // amount belongs to this leg only; description and date still apply to both.
+      const currencies = (
+        this.db
+          .prepare(
+            `SELECT COUNT(DISTINCT a.currency_code) AS n FROM transactions t
+             JOIN accounts a ON a.id = t.account_id WHERE t.transfer_group = ?`,
+          )
+          .get(cur.transfer_group) as { n: number }
+      ).n;
+      this.db.exec("BEGIN");
+      try {
+        if (currencies > 1) this.db.prepare("UPDATE transactions SET amount_minor=? WHERE id=?").run(amount, id);
+        else this.db.prepare("UPDATE transactions SET amount_minor=? WHERE transfer_group=?").run(amount, cur.transfer_group);
+        this.db
+          .prepare("UPDATE transactions SET description=?, occurred_on=? WHERE transfer_group=?")
+          .run(input.description ?? "", date, cur.transfer_group);
+        this.db.exec("COMMIT");
+      } catch (e) {
+        this.db.exec("ROLLBACK");
+        throw e;
+      }
       return this.getTransaction(id);
     }
 
@@ -492,7 +595,11 @@ export class Store {
   }
 
   // ---- transfers ----
-  /** Two linked transactions (expense out, income in), same currency, atomic. */
+  /**
+   * Two linked transactions (expense out, income in), atomic. Between accounts of
+   * different currencies the received amount is converted with `rate` (typed or
+   * from Banguat) or, if omitted, the latest stored rate for the pair.
+   */
   createTransfer(input: Partial<Transfer>): Transfer {
     const from = input.from_account_id ?? 0;
     const to = input.to_account_id ?? 0;
@@ -501,17 +608,51 @@ export class Store {
     if (!Number.isInteger(amount) || amount <= 0) throw new InvalidError("amount_minor must be > 0");
     const row = this.db
       .prepare(
-        `SELECT f.currency_code AS fc, d.currency_code AS dc FROM accounts f, accounts d
+        `SELECT f.currency_code AS fc, fcur.minor_unit AS fu, d.currency_code AS dc, dcur.minor_unit AS du
+         FROM accounts f JOIN currencies fcur ON fcur.code = f.currency_code,
+              accounts d JOIN currencies dcur ON dcur.code = d.currency_code
          WHERE f.id = ? AND d.id = ? AND f.archived = 0 AND d.archived = 0`,
       )
-      .get(from, to) as { fc: string; dc: string } | undefined;
+      .get(from, to) as { fc: string; fu: number; dc: string; du: number } | undefined;
     if (!row) throw new InvalidError("unknown account");
-    if (row.fc !== row.dc) {
-      throw new InvalidError(`transfers between different currencies (${row.fc} → ${row.dc}) are not supported`);
-    }
-    const group = randomBytes(8).toString("hex");
     const date = input.occurred_on || today();
-    const desc = input.description || "Transferencia";
+    if (!validDate(date)) throw new InvalidError("occurred_on must be YYYY-MM-DD");
+
+    let toAmount = amount;
+    let rate: string | undefined;
+    let rateSource: "manual" | "banguat" | undefined;
+    let newRate: Partial<RateInput> | null = null; // a typed or fetched rate is kept in the history
+    if (row.fc !== row.dc) {
+      let rateE8: number;
+      let inverse = false;
+      if ((input.rate ?? "").trim() !== "") {
+        try {
+          rateE8 = parseRate(input.rate!);
+        } catch (e) {
+          throw new InvalidError((e as Error).message);
+        }
+        rateSource = input.rate_source || "manual";
+        if (rateSource !== "manual" && rateSource !== "banguat") throw new InvalidError("rate_source must be manual or banguat");
+        newRate = { from: row.fc, to: row.dc, rate: input.rate!, source: rateSource, rate_date: date };
+      } else {
+        const stored = this.latestRate(row.fc, row.dc);
+        if (!stored) throw new InvalidError(`no exchange rate for ${row.fc} → ${row.dc}; provide rate`);
+        rateE8 = stored.rate.rate_e8;
+        inverse = stored.inverse;
+        rateSource = stored.rate.source;
+      }
+      try {
+        toAmount = convertMinor(amount, row.fu, row.du, rateE8, inverse);
+      } catch (e) {
+        throw new InvalidError((e as Error).message);
+      }
+      if (toAmount <= 0) throw new InvalidError(`amount is too small to convert to ${row.dc}`);
+      // report as "to per from" whatever the stored direction
+      rate = formatRate(inverse ? Math.floor((RATE_SCALE * RATE_SCALE + rateE8 / 2) / rateE8) : rateE8);
+    }
+
+    const group = randomBytes(8).toString("hex");
+    const desc = input.description || (rate ? `Transferencia ${row.fc}→${row.dc} @ ${rate}` : "Transferencia");
     const insert = this.db.prepare(
       `INSERT INTO transactions (account_id, kind, amount_minor, description, occurred_on, transfer_group)
        VALUES (?,?,?,?,?,?)`,
@@ -519,13 +660,21 @@ export class Store {
     this.db.exec("BEGIN");
     try {
       insert.run(from, "expense", amount, desc, date, group);
-      insert.run(to, "income", amount, desc, date, group);
+      insert.run(to, "income", toAmount, desc, date, group);
+      if (newRate) this.saveRate(newRate);
       this.db.exec("COMMIT");
     } catch (e) {
       this.db.exec("ROLLBACK");
+      if (e instanceof InvalidError) throw e;
       throw new InvalidError((e as Error).message);
     }
-    return { from_account_id: from, to_account_id: to, amount_minor: amount, description: desc, occurred_on: date, transfer_group: group };
+    const out: Transfer = {
+      from_account_id: from, to_account_id: to, amount_minor: amount, description: input.description ?? "",
+      occurred_on: date, transfer_group: group,
+    };
+    if (rate) Object.assign(out, { rate, rate_source: rateSource, to_amount_minor: toAmount });
+    else out.to_amount_minor = amount;
+    return out;
   }
 
   // ---- kind colors ----

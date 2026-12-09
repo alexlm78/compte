@@ -132,6 +132,17 @@ func (s *Store) DeleteCurrency(code string) error {
 		return fmt.Errorf("%w: currency %s is used by %d accounts and %d budgets",
 			ErrConflict, code, cur.Accounts, cur.Budgets)
 	}
-	_, err = s.DB.Exec(`DELETE FROM currencies WHERE code = ?`, code)
-	return err
+	// stored exchange rates are reference data: they go with the currency
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM exchange_rates WHERE from_code = ? OR to_code = ?`, code, code); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM currencies WHERE code = ?`, code); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

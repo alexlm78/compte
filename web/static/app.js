@@ -3,6 +3,7 @@ import { Calendar, todayStr } from "/calendar.js";
 const state = {
   currencies: new Map(), accounts: new Map(), budgets: new Map(), categories: new Map(),
   scheduled: new Map(), txs: new Map(), colors: [], events: [], selectedDate: null,
+  rates: [], // exchange rate history, newest first
   // id being edited, or null (create mode)
   editing: { budget: null, category: null, account: null, transaction: null, scheduled: null, currency: null },
 };
@@ -174,6 +175,21 @@ async function loadCurrencies() {
   }).join("") : empty;
 }
 
+async function loadRates() {
+  state.rates = await api("GET", "/api/exchange-rates");
+  const seen = new Set();
+  $("rate-list").innerHTML = state.rates.length ? state.rates.map((r) => {
+    const key = `${r.from}>${r.to}`;
+    const current = !seen.has(key); // list is newest first
+    seen.add(key);
+    const src = r.source === "banguat" ? "Banguat" : "manual";
+    return li(
+      `<strong>${esc(r.from)} → ${esc(r.to)}</strong> ${esc(r.rate)} <span class="muted">· ${src} · ${esc(r.rate_date)}${current ? " · vigente" : ""}</span>`,
+      `<button type="button" class="danger" data-del-rate="${r.id}" aria-label="Eliminar tipo de cambio ${esc(r.from)} a ${esc(r.to)}">×</button>`);
+  }).join("") : '<li class="muted">Sin tipos de cambio guardados</li>';
+  syncRate();
+}
+
 async function loadCategories() {
   const rows = await api("GET", "/api/categories");
   state.categories = new Map(rows.map((c) => [c.id, c]));
@@ -313,7 +329,7 @@ async function refresh() {
   try {
     await loadCurrencies(); // first: amounts below format with each currency's decimals
     await Promise.all([loadAccounts(), loadCategories(), loadBudgets()]);
-    await Promise.all([loadScheduled(), loadReminders()]);
+    await Promise.all([loadScheduled(), loadReminders(), loadRates()]);
     await loadCalendar();
     await loadPayments();
   } catch (e) {
@@ -366,20 +382,109 @@ function syncTxType() {
   document.querySelectorAll("#form-tx .tx-only").forEach((el) => (el.hidden = transfer));
   $("from-label").textContent = transfer ? "Cuenta origen" : "Cuenta";
   $("form-tx").elements.to_account_id.required = transfer;
+  syncRate();
 }
 $("tx-type").addEventListener("change", syncTxType);
 $("form-tx").addEventListener("reset", () => setTimeout(syncTxType));
+
+// ---- cross-currency transfers: rate field, Banguat button, preview ----
+function transferPair() {
+  const f = $("form-tx").elements;
+  return {
+    from: state.accounts.get(Number(f.account_id.value))?.currency_code,
+    to: state.accounts.get(Number(f.to_account_id.value))?.currency_code,
+  };
+}
+
+function syncRate() {
+  const f = $("form-tx").elements;
+  const { from, to } = transferPair();
+  const cross = $("tx-type").value === "transfer" && !state.editing.transaction && !!from && !!to && from !== to;
+  document.querySelectorAll("#form-tx .rate-only").forEach((el) => (el.hidden = !cross));
+  if (!cross) return;
+  $("rate-pair").textContent = `(1 ${from} = ? ${to})`;
+  $("btn-banguat").hidden = !((from === "USD" && to === "GTQ") || (from === "GTQ" && to === "USD"));
+
+  const typed = f.rate.value.trim();
+  const stored = state.rates.find((r) => (r.from === from && r.to === to) || (r.from === to && r.to === from));
+  f.rate.required = !stored; // with a stored rate the field may stay empty
+  let rate = null;
+  let note;
+  if (typed) {
+    rate = Number(typed.replace(",", "."));
+    note = f.rate_source.value === "banguat" ? "Tipo oficial del Banguat." : "Tipo escrito manualmente.";
+  } else if (stored) {
+    rate = stored.from === from ? Number(stored.rate) : 1 / Number(stored.rate);
+    note = `Se usará el último tipo guardado: 1 ${stored.from} = ${stored.rate} ${stored.to} (${stored.source === "banguat" ? "Banguat" : "manual"}, ${stored.rate_date}).`;
+  } else {
+    note = "No hay un tipo guardado para este par: escríbelo o guárdalo en Cuentas y monedas.";
+  }
+  const amount = Number(f.amount.value.trim().replace(",", "."));
+  // display-only estimate; the server does the exact integer conversion
+  if (rate > 0 && amount > 0 && Number.isFinite(rate)) {
+    note += ` Recibirás ≈ ${fmt(Math.round(amount * rate * 10 ** decimals(to)), to)}.`;
+  }
+  $("rate-hint").textContent = note;
+}
+for (const name of ["account_id", "to_account_id"]) $("form-tx").elements[name].addEventListener("change", syncRate);
+$("form-tx").elements.amount.addEventListener("input", syncRate);
+$("form-tx").elements.rate.addEventListener("input", () => {
+  $("form-tx").elements.rate_source.value = "manual"; // typing overrides the Banguat label
+  syncRate();
+});
+
+$("btn-banguat").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  try {
+    const r = await api("GET", "/api/exchange-rates/banguat"); // USD → GTQ
+    const f = $("form-tx").elements;
+    // GTQ → USD uses the reciprocal (8 decimals, trailing zeros trimmed)
+    f.rate.value = transferPair().from === r.from ? r.rate : (1 / Number(r.rate)).toFixed(8).replace(/0+$/, "");
+    f.rate_source.value = "banguat";
+    syncRate();
+    toast(`Banguat ${r.rate_date}: 1 ${r.from} = ${r.rate} ${r.to}`);
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btn-banguat-save").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  try {
+    const r = await api("POST", "/api/exchange-rates/banguat", {});
+    toast(`Banguat ${r.rate_date}: 1 ${r.from} = ${r.rate} ${r.to}`);
+    await loadRates();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+onSubmit("form-rate", async (f) => {
+  await api("POST", "/api/exchange-rates", {
+    from: f.from, to: f.to, rate: f.rate.trim().replace(",", "."), rate_date: f.rate_date || undefined,
+  });
+  toast("Tipo de cambio guardado");
+});
 
 onSubmit("form-tx", async (f) => {
   const editId = state.editing.transaction;
   if (editId) return saveTransactionEdit(editId, f);
   const amount_minor = amountFor(f.account_id, f.amount);
   if (f.type === "transfer") {
-    await api("POST", "/api/transfers", {
+    const rate = f.rate?.trim().replace(",", ".");
+    const t = await api("POST", "/api/transfers", {
       from_account_id: Number(f.account_id), to_account_id: Number(f.to_account_id),
       amount_minor, description: f.description.trim(), occurred_on: f.occurred_on || undefined,
+      rate: rate || undefined, rate_source: rate ? f.rate_source : undefined,
     });
-    toast("Transferencia registrada");
+    const toCur = state.accounts.get(Number(f.to_account_id))?.currency_code;
+    toast(t.rate ? `Transferencia registrada: recibe ${fmt(t.to_amount_minor, toCur)} (tipo ${t.rate})` : "Transferencia registrada");
     return;
   }
   await api("POST", "/api/transactions", {
@@ -463,6 +568,7 @@ function setEditMode(kind, id) {
     form.reset();
     if (kind === "transaction") lockTransferFields(false);
   }
+  if (kind === "transaction") syncRate(); // rate fields only apply when creating
   if (kind === "currency") { // code is the key: fixed once created; decimals unlocked again on reset
     form.elements.code.readOnly = !!id;
     if (!id) form.elements.minor_unit.disabled = false;
@@ -600,6 +706,7 @@ onDelete("transactions", "data-del-tx", "/api/transactions", "Movimiento elimina
   "¿Eliminar este movimiento? Si es una transferencia se eliminan ambos lados; si vino de un pago programado, el vencimiento se revierte.");
 onDelete("scheduled", "data-del-scheduled", "/api/scheduled-payments", "Pago programado eliminado",
   "¿Eliminar este pago programado? Los pagos ya aplicados se conservan.");
+onDelete("rate-list", "data-del-rate", "/api/exchange-rates", "Tipo de cambio eliminado", "¿Eliminar este tipo de cambio?");
 onDelete("currency-list", "data-del-currency", "/api/currencies", "Moneda eliminada",
   "¿Eliminar esta moneda? Solo es posible si ninguna cuenta ni presupuesto la usa.");
 onDelete("categories", "data-del-category", "/api/categories", "Categoría eliminada", "¿Eliminar esta categoría?");

@@ -125,8 +125,30 @@ func (s *Store) UpdateTransaction(id int64, in Transaction) (Transaction, error)
 		if (in.AccountID != 0 && in.AccountID != cur.AccountID) || (in.Kind != "" && in.Kind != cur.Kind) {
 			return in, fmt.Errorf("%w: a transfer's accounts can't be changed; delete it and create a new one", ErrInvalid)
 		}
-		if _, err := s.DB.Exec(`UPDATE transactions SET amount_minor=?, description=?, occurred_on=? WHERE transfer_group=?`,
-			in.AmountMinor, in.Description, in.OccurredOn, *cur.TransferGroup); err != nil {
+		// Same currency: both legs carry the same amount. Different currencies: the
+		// amount belongs to this leg only; description and date still apply to both.
+		var currencies int
+		if err := s.DB.QueryRow(`SELECT COUNT(DISTINCT a.currency_code) FROM transactions t
+			JOIN accounts a ON a.id = t.account_id WHERE t.transfer_group = ?`, *cur.TransferGroup).Scan(&currencies); err != nil {
+			return in, err
+		}
+		dbtx, err := s.DB.Begin()
+		if err != nil {
+			return in, err
+		}
+		defer dbtx.Rollback()
+		amountWhere, amountArg := `transfer_group = ?`, any(*cur.TransferGroup)
+		if currencies > 1 {
+			amountWhere, amountArg = `id = ?`, id
+		}
+		if _, err := dbtx.Exec(`UPDATE transactions SET amount_minor = ? WHERE `+amountWhere, in.AmountMinor, amountArg); err != nil {
+			return in, err
+		}
+		if _, err := dbtx.Exec(`UPDATE transactions SET description=?, occurred_on=? WHERE transfer_group=?`,
+			in.Description, in.OccurredOn, *cur.TransferGroup); err != nil {
+			return in, err
+		}
+		if err := dbtx.Commit(); err != nil {
 			return in, err
 		}
 		return s.getTransaction(id)

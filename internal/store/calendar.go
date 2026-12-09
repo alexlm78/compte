@@ -3,9 +3,13 @@ package store
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
+
+	"github.com/alexlm78/compte/internal/money"
 )
 
 // ---------- transfers ----------
@@ -17,6 +21,13 @@ type Transfer struct {
 	Description   string `json:"description"`
 	OccurredOn    string `json:"occurred_on"`
 	Group         string `json:"transfer_group,omitempty"`
+
+	// Cross-currency only. In: Rate (units of destination per 1 source, optional:
+	// the latest stored rate is used when empty) and RateSource (manual|banguat).
+	// Out: the rate actually applied and the amount received (destination minor units).
+	Rate          string `json:"rate,omitempty"`
+	RateSource    string `json:"rate_source,omitempty"`
+	ToAmountMinor int64  `json:"to_amount_minor,omitempty"`
 }
 
 // CreateTransfer moves money between two accounts of the same currency as two
@@ -29,17 +40,59 @@ func (s *Store) CreateTransfer(t Transfer) (Transfer, error) {
 		return t, fmt.Errorf("%w: amount_minor must be > 0", ErrInvalid)
 	}
 	var fromCur, toCur string
-	err := s.DB.QueryRow(`SELECT f.currency_code, d.currency_code FROM accounts f, accounts d
+	var fromUnit, toUnit int
+	err := s.DB.QueryRow(`SELECT f.currency_code, fc.minor_unit, d.currency_code, dc.minor_unit
+		FROM accounts f JOIN currencies fc ON fc.code = f.currency_code,
+		     accounts d JOIN currencies dc ON dc.code = d.currency_code
 		WHERE f.id = ? AND d.id = ? AND f.archived = 0 AND d.archived = 0`,
-		t.FromAccountID, t.ToAccountID).Scan(&fromCur, &toCur)
+		t.FromAccountID, t.ToAccountID).Scan(&fromCur, &fromUnit, &toCur, &toUnit)
 	if err != nil {
 		return t, fmt.Errorf("%w: unknown account", ErrInvalid)
 	}
-	if fromCur != toCur {
-		return t, fmt.Errorf("%w: transfers between different currencies (%s → %s) are not supported", ErrInvalid, fromCur, toCur)
-	}
 	if t.OccurredOn == "" {
 		t.OccurredOn = time.Now().Format(DateLayout)
+	}
+	if !validDate(t.OccurredOn) {
+		return t, fmt.Errorf("%w: occurred_on must be YYYY-MM-DD", ErrInvalid)
+	}
+
+	t.ToAmountMinor = t.AmountMinor
+	var newRate *RateInput // a rate typed or fetched by the user is kept in the history
+	if fromCur != toCur {
+		var rateE8 int64
+		inverse := false
+		if strings.TrimSpace(t.Rate) != "" {
+			if rateE8, err = money.ParseRate(t.Rate); err != nil {
+				return t, fmt.Errorf("%w: %v", ErrInvalid, err)
+			}
+			if t.RateSource == "" {
+				t.RateSource = "manual"
+			}
+			if !validSource(t.RateSource) {
+				return t, fmt.Errorf("%w: rate_source must be manual or banguat", ErrInvalid)
+			}
+			newRate = &RateInput{From: fromCur, To: toCur, Rate: t.Rate, Source: t.RateSource, Date: t.OccurredOn}
+		} else {
+			stored, inv, err := latestRate(s.DB, fromCur, toCur)
+			if errors.Is(err, ErrNotFound) {
+				return t, fmt.Errorf("%w: no exchange rate for %s → %s; provide rate", ErrInvalid, fromCur, toCur)
+			}
+			if err != nil {
+				return t, err
+			}
+			rateE8, inverse, t.RateSource = stored.RateE8, inv, stored.Source
+		}
+		t.ToAmountMinor = money.Convert(t.AmountMinor, fromUnit, toUnit, rateE8, inverse)
+		if t.ToAmountMinor <= 0 {
+			return t, fmt.Errorf("%w: amount is too small to convert to %s", ErrInvalid, toCur)
+		}
+		shown := rateE8
+		if inverse { // report as "to per from" regardless of the stored direction
+			shown = (money.RateScale*money.RateScale + rateE8/2) / rateE8
+		}
+		t.Rate = money.FormatRate(shown)
+	} else {
+		t.Rate, t.RateSource = "", ""
 	}
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
@@ -49,6 +102,9 @@ func (s *Store) CreateTransfer(t Transfer) (Transfer, error) {
 	desc := t.Description
 	if desc == "" {
 		desc = "Transferencia"
+		if t.Rate != "" {
+			desc = fmt.Sprintf("Transferencia %s→%s @ %s", fromCur, toCur, t.Rate)
+		}
 	}
 
 	tx, err := s.DB.Begin()
@@ -57,13 +113,19 @@ func (s *Store) CreateTransfer(t Transfer) (Transfer, error) {
 	}
 	defer tx.Rollback()
 	for _, leg := range []struct {
-		acc  int64
-		kind string
-	}{{t.FromAccountID, "expense"}, {t.ToAccountID, "income"}} {
+		acc    int64
+		kind   string
+		amount int64
+	}{{t.FromAccountID, "expense", t.AmountMinor}, {t.ToAccountID, "income", t.ToAmountMinor}} {
 		if _, err := tx.Exec(`INSERT INTO transactions
 			(account_id, kind, amount_minor, description, occurred_on, transfer_group)
-			VALUES (?,?,?,?,?,?)`, leg.acc, leg.kind, t.AmountMinor, desc, t.OccurredOn, t.Group); err != nil {
+			VALUES (?,?,?,?,?,?)`, leg.acc, leg.kind, leg.amount, desc, t.OccurredOn, t.Group); err != nil {
 			return t, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+	}
+	if newRate != nil {
+		if _, err := saveRate(tx, *newRate); err != nil {
+			return t, err
 		}
 	}
 	return t, tx.Commit()

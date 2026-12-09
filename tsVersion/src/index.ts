@@ -3,6 +3,7 @@ import { env } from "node:process";
 import { openDb } from "./db.js";
 import { Store } from "./store.js";
 import { createApp } from "./server.js";
+import { banguatClient } from "./banguat.js";
 
 const port = Number(env["COMPTE_PORT"] ?? 8081);
 const dbPath = env["COMPTE_DB"] ?? "compte-ts.db";
@@ -20,7 +21,10 @@ const tick = () => {
 tick();
 const timer = setInterval(tick, 60 * 60 * 1000);
 
-const server = serve({ fetch: createApp(store, { secureCookie: env["COMPTE_SECURE_COOKIE"] === "1" }).fetch, port }, (info) =>
+const server = serve({ fetch: createApp(store, {
+    secureCookie: env["COMPTE_SECURE_COOKIE"] === "1",
+    rates: banguatClient(env["COMPTE_BANGUAT_URL"] || undefined),
+  }).fetch, port }, (info) =>
   console.log(`compte-ts listening on :${info.port} (db: ${dbPath})`),
 );
 

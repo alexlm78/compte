@@ -14,7 +14,9 @@ import (
 
 const testEmail, testPass = "tester@example.com", "test-pass-123"
 
-func newTestServer(t *testing.T) http.Handler {
+func newTestServer(t *testing.T) http.Handler { return newTestServerWith(t, Options{}) }
+
+func newTestServerWith(t *testing.T, opts Options) http.Handler {
 	t.Helper()
 	d, err := db.Open(":memory:", migrations.FS)
 	if err != nil {
@@ -25,7 +27,7 @@ func newTestServer(t *testing.T) http.Handler {
 	if _, err := d.Exec(`INSERT INTO users (email, password_hash) VALUES (?,?)`, testEmail, h); err != nil {
 		t.Fatal(err)
 	}
-	return New(store.New(d), Options{})
+	return New(store.New(d), opts)
 }
 
 func do(h http.Handler, method, path, body string, cookies ...*http.Cookie) *httptest.ResponseRecorder {

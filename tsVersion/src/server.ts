@@ -1,10 +1,11 @@
 // HTTP layer with Hono (similar spirit to Go's net/http ServeMux).
-import { Hono, type MiddlewareHandler } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { logger } from "hono/logger";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { ConflictError, InvalidError, NotFoundError, type Store, type User } from "./store.js";
+import { ConflictError, InvalidError, NotFoundError, type ExchangeRate, type RateInput, type Store, type User } from "./store.js";
+import type { RateSource } from "./banguat.js";
 import {
   SESSION_TTL_MS, Throttle, burnTime, checkPassword, hashPassword, hashToken, newToken, validateNewPassword,
 } from "./auth.js";
@@ -16,6 +17,8 @@ type Env = { Variables: { user: User } };
 
 export interface AppOptions {
   secureCookie?: boolean;
+  /** Official USD→GTQ rate provider; omitted disables the Banguat endpoints. */
+  rates?: RateSource;
 }
 
 export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
@@ -175,6 +178,38 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
     ),
   );
   app.post("/api/transfers", async (c) => c.json(store.createTransfer(await c.req.json()), 201));
+
+  // ---- exchange rates (rate_e8 is internal, never sent) ----
+  const publicRate = ({ rate_e8: _omit, ...rest }: ExchangeRate) => rest;
+  app.get("/api/exchange-rates", (c) => c.json(store.listRates().map(publicRate)));
+  app.post("/api/exchange-rates", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Partial<RateInput>;
+    // this endpoint is for typed rates; Banguat has its own
+    return c.json(publicRate(store.saveRate({ ...body, source: "manual" })), 201);
+  });
+  app.delete("/api/exchange-rates/:id", (c) => {
+    store.deleteRate(Number(c.req.param("id")));
+    return c.body(null, 204);
+  });
+  // Upstream details are logged, never leaked to the client.
+  const banguatToday = async (c: Context<Env>) => {
+    if (!opts.rates) return { err: c.json({ error: "Banguat no está configurado" }, 503) };
+    try {
+      return { rate: await opts.rates.today() };
+    } catch (e) {
+      console.warn("banguat lookup failed:", (e as Error).message);
+      return { err: c.json({ error: "no se pudo consultar el Banguat; escribe el tipo de cambio manualmente" }, 502) };
+    }
+  };
+  app.get("/api/exchange-rates/banguat", async (c) => {
+    const r = await banguatToday(c);
+    return r.err ?? c.json({ ...r.rate, source: "banguat" });
+  });
+  app.post("/api/exchange-rates/banguat", async (c) => {
+    const r = await banguatToday(c);
+    if (r.err) return r.err;
+    return c.json(publicRate(store.saveRate({ ...r.rate, source: "banguat" })), 201);
+  });
   app.get("/api/calendar", (c) => c.json(store.calendar(c.req.query("from") ?? "", c.req.query("to") ?? "")));
   app.get("/api/colors", (c) => c.json(store.listKindColors()));
   app.put("/api/colors/:kind", async (c) => {

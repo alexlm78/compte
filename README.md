@@ -36,7 +36,24 @@ make build   # bin/compte, single static binary
 ```
 
 Env: `COMPTE_ADDR` (default `:8080`), `COMPTE_DB` (default `compte.db`),
-`COMPTE_SECURE_COOKIE=1` (set when serving over HTTPS).
+`COMPTE_SECURE_COOKIE=1` (set when serving over HTTPS),
+`COMPTE_BANGUAT_URL` (optional override of the Banguat web service endpoint, e.g. for a mirror or tests).
+
+## Exchange rates
+
+Transfers between accounts of different currencies convert the amount with an exchange rate
+(units of the destination currency per 1 of the source). Two ways to provide it:
+
+- **Manual:** type the rate in the transfer form, or save one under *Cuentas y monedas → Tipos de cambio*.
+- **Banco de Guatemala:** the official reference rate from the
+  [TipoCambio web service](https://www.banguat.gob.gt/variables/ws/TipoCambio.asmx) (SOAP, `TipoCambioDia`).
+  It only publishes **USD → GTQ**, so the button appears for that pair (either direction);
+  every other pair is manual. If the service is down the API answers 502 and you can type the rate.
+
+Rates are stored as integers (`rate × 10^8`) and conversions use integer math, rounding half up.
+Every rate used (typed or from Banguat) is kept in a history; if the field is left empty, the newest stored
+rate for the pair is used, or its inverse for the reverse direction. Editing one leg of a cross-currency
+transfer changes only that leg's amount (the legs hold different currencies).
 
 ## UI
 
@@ -88,7 +105,11 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 | GET/POST | `/api/transactions` | `?account_id=&from=&to=&limit=`; each row has `type` (payment/expense/income/transfer) |
 | PUT | `/api/transactions/{id}` | edit; transfer legs update as a pair (only amount/date/description) |
 | DELETE | `/api/transactions/{id}` | transfer: both legs; applied payment: schedule rewinds to that due date |
-| POST | `/api/transfers` | `{from_account_id, to_account_id, amount_minor}`; same currency; creates two linked legs |
+| POST | `/api/transfers` | `{from_account_id, to_account_id, amount_minor}`; creates two linked legs. Different currencies: optional `rate` (+ `rate_source` `manual`/`banguat`), else the latest stored rate; answers `rate`, `to_amount_minor` |
+| GET/POST | `/api/exchange-rates` | history, newest first; `POST {from, to, rate, rate_date?}` stores a manual rate |
+| DELETE | `/api/exchange-rates/{id}` | |
+| GET | `/api/exchange-rates/banguat` | today's official USD→GTQ rate, not saved (502 if the service fails) |
+| POST | `/api/exchange-rates/banguat` | fetch today's official rate and save it (`source: banguat`) |
 | GET | `/api/calendar` | `?from=&to=` (max 70 days): done movements + scheduled occurrences (recurring projected; `done`/`scheduled`/`overdue`) |
 | GET | `/api/colors` | color per movement type |
 | PUT | `/api/colors/{kind}` | `{color: "#RRGGBB"}` |
@@ -106,4 +127,5 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 
 ## Roadmap
 
-Budgets/categories CRUD endpoints, currency management, auth, edit/delete, UI forms. Next: currency conversion.
+Done: budgets/categories CRUD, currency management, auth, edit/delete, UI forms, currency conversion
+(manual or Banguat). Ideas: dashboard totals converted to one currency, rates for more official sources.

@@ -18,15 +18,17 @@ type Server struct {
 	store        *store.Store
 	throttle     *auth.Throttle
 	secureCookie bool
+	rates        RateSource
 }
 
 // Options configures the server.
 type Options struct {
-	SecureCookie bool // set the Secure flag on the session cookie (use behind HTTPS)
+	SecureCookie bool       // set the Secure flag on the session cookie (use behind HTTPS)
+	Rates        RateSource // official USD→GTQ rate provider; nil disables the Banguat endpoints
 }
 
 func New(s *store.Store, opts Options) http.Handler {
-	srv := &Server{store: s, throttle: auth.NewThrottle(5, 15*time.Minute), secureCookie: opts.SecureCookie}
+	srv := &Server{store: s, throttle: auth.NewThrottle(5, 15*time.Minute), secureCookie: opts.SecureCookie, rates: opts.Rates}
 	mux := http.NewServeMux()
 
 	// protected registers a route that requires a valid session.
@@ -46,6 +48,11 @@ func New(s *store.Store, opts Options) http.Handler {
 	protected("POST /api/currencies", srv.createCurrency)
 	protected("PUT /api/currencies/{code}", srv.updateCurrency)
 	protected("DELETE /api/currencies/{code}", srv.deleteCurrency)
+	protected("GET /api/exchange-rates", srv.listRates)
+	protected("POST /api/exchange-rates", srv.createRate)
+	protected("DELETE /api/exchange-rates/{id}", srv.deleteRate)
+	protected("GET /api/exchange-rates/banguat", srv.previewBanguat)
+	protected("POST /api/exchange-rates/banguat", srv.saveBanguat)
 	protected("GET /api/accounts", srv.listAccounts)
 	protected("POST /api/accounts", srv.createAccount)
 	protected("PUT /api/accounts/{id}", srv.updateAccount)

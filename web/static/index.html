@@ -75,6 +75,15 @@
                   <label><span id="from-label">Cuenta</span> <select name="account_id" class="account-select" required></select></label>
                   <label class="transfer-only" hidden>Cuenta destino <select name="to_account_id" class="account-select"></select></label>
                   <label>Monto <input name="amount" inputmode="decimal" placeholder="0.00" required></label>
+                  <!-- only for transfers between accounts of different currencies -->
+                  <div class="rate-only" hidden>
+                    <label>Tipo de cambio <span id="rate-pair" class="muted"></span>
+                      <input name="rate" inputmode="decimal" placeholder="ej. 7.6529" autocomplete="off">
+                    </label>
+                    <input type="hidden" name="rate_source" value="manual">
+                    <button type="button" class="secondary" id="btn-banguat" hidden>Usar tipo oficial del Banguat</button>
+                    <p class="muted hint" id="rate-hint"></p>
+                  </div>
                   <label>Fecha <input name="occurred_on" type="date"></label>
                   <label class="tx-only">Categoría <select name="category_id" class="category-select"></select></label>
                   <label class="tx-only">Presupuesto <select name="budget_id" class="budget-select"></select></label>
@@ -165,6 +174,22 @@
               </label>
               <button type="submit">Crear moneda</button>
               <button type="button" class="secondary" data-cancel-edit hidden>Cancelar</button>
+            </form>
+          </details>
+        </div>
+        <div class="card">
+          <h2>Tipos de cambio</h2>
+          <p class="muted hint">Se usan al transferir entre cuentas de distinta moneda. El Banguat publica solo el tipo oficial USD → GTQ (Guatemala); los demás pares se escriben a mano.</p>
+          <ul id="rate-list"><li class="muted">Cargando…</li></ul>
+          <button type="button" class="secondary" id="btn-banguat-save">Actualizar desde el Banguat (USD → GTQ)</button>
+          <details>
+            <summary>Nuevo tipo de cambio manual</summary>
+            <form id="form-rate" class="form">
+              <label>De <select name="from" class="currencies" required></select></label>
+              <label>A <select name="to" class="currencies" required></select></label>
+              <label>1 unidad de «De» equivale a <input name="rate" inputmode="decimal" placeholder="7.6529" required autocomplete="off"></label>
+              <label>Fecha <input name="rate_date" type="date"></label>
+              <button type="submit">Guardar tipo de cambio</button>
             </form>
           </details>
         </div>

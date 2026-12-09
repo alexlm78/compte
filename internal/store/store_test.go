@@ -531,6 +531,114 @@ func TestCurrencyCRUD(t *testing.T) {
 	}
 }
 
+func balanceOf(t *testing.T, s *Store, id int64) int64 {
+	t.Helper()
+	list, err := s.ListAccounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range list {
+		if a.ID == id {
+			return a.BalanceMinor
+		}
+	}
+	t.Fatalf("account %d not found", id)
+	return 0
+}
+
+func TestCrossCurrencyTransfer(t *testing.T) {
+	s := newTestStore(t)
+	usd, _ := s.CreateAccount(Account{Name: "USD", CurrencyCode: "USD", OpeningMinor: 100000})
+	gtq, _ := s.CreateAccount(Account{Name: "GTQ", CurrencyCode: "GTQ"})
+	day := "2026-12-09"
+
+	// no stored rate and none given
+	if _, err := s.CreateTransfer(Transfer{FromAccountID: usd.ID, ToAccountID: gtq.ID, AmountMinor: 10000}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("missing rate: %v", err)
+	}
+	if _, err := s.CreateTransfer(Transfer{FromAccountID: usd.ID, ToAccountID: gtq.ID, AmountMinor: 10000, Rate: "abc"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad rate: %v", err)
+	}
+	if _, err := s.CreateTransfer(Transfer{FromAccountID: usd.ID, ToAccountID: gtq.ID, AmountMinor: 10000, Rate: "7.5", RateSource: "x"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad source: %v", err)
+	}
+	if n, _ := s.ListRates(); len(n) != 0 {
+		t.Fatalf("failed transfers must not save rates: %v", n)
+	}
+
+	// manual rate: amounts differ per leg and the rate is remembered
+	tr, err := s.CreateTransfer(Transfer{FromAccountID: usd.ID, ToAccountID: gtq.ID, AmountMinor: 10000,
+		Rate: "7.6529", RateSource: "banguat", OccurredOn: day})
+	if err != nil || tr.ToAmountMinor != 76529 || tr.Rate != "7.6529" {
+		t.Fatalf("transfer: %+v %v", tr, err)
+	}
+	if got := balanceOf(t, s, usd.ID); got != 90000 {
+		t.Fatalf("usd balance %d", got)
+	}
+	if got := balanceOf(t, s, gtq.ID); got != 76529 {
+		t.Fatalf("gtq balance %d", got)
+	}
+	rates, _ := s.ListRates()
+	if len(rates) != 1 || rates[0].Source != "banguat" || rates[0].Rate != "7.6529" {
+		t.Fatalf("saved rate: %+v", rates)
+	}
+
+	// stored rate used when none given; reverse direction uses the inverse
+	back, err := s.CreateTransfer(Transfer{FromAccountID: gtq.ID, ToAccountID: usd.ID, AmountMinor: 76529, OccurredOn: day})
+	if err != nil || back.ToAmountMinor != 10000 || back.RateSource != "banguat" {
+		t.Fatalf("reverse transfer: %+v %v", back, err)
+	}
+	same, err := s.CreateTransfer(Transfer{FromAccountID: usd.ID, ToAccountID: gtq.ID, AmountMinor: 100, OccurredOn: day})
+	if err != nil || same.ToAmountMinor != 765 {
+		t.Fatalf("stored rate transfer: %+v %v", same, err)
+	}
+
+	// editing one leg of a cross-currency transfer changes only that leg's amount
+	txs, _ := s.ListTransactions(gtq.ID, 10)
+	var incomeLeg Transaction
+	for _, x := range txs {
+		if x.TransferGroup != nil && *x.TransferGroup == tr.Group {
+			incomeLeg = x
+		}
+	}
+	if incomeLeg.ID == 0 {
+		t.Fatal("income leg not found")
+	}
+	if _, err := s.UpdateTransaction(incomeLeg.ID, Transaction{AmountMinor: 76000, Description: "ajustado", OccurredOn: day}); err != nil {
+		t.Fatal(err)
+	}
+	usdTxs, _ := s.ListTransactions(usd.ID, 10)
+	for _, x := range usdTxs {
+		if x.TransferGroup != nil && *x.TransferGroup == tr.Group {
+			if x.AmountMinor != 10000 || x.Description != "ajustado" {
+				t.Fatalf("other leg: amount %d desc %q", x.AmountMinor, x.Description)
+			}
+		}
+	}
+
+	// deleting a currency removes its stored rates
+	if err := s.DeleteTransaction(incomeLeg.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []int64{usd.ID, gtq.ID} {
+		txs, _ := s.ListTransactions(a, 50)
+		for _, x := range txs {
+			if err := s.DeleteTransaction(x.ID); err != nil && !errors.Is(err, ErrNotFound) {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := s.DeleteAccount(gtq.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteCurrency("GTQ"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.ListRates(); len(n) != 0 {
+		t.Fatalf("rates should go with the currency: %+v", n)
+	}
+}
+
 func TestResetPassword(t *testing.T) {
 	s := newTestStore(t)
 	u, err := s.UserByEmail("alejandro@kreaker.dev")
