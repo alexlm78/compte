@@ -192,6 +192,7 @@ async function loadSettings() {
   $("form-settings").elements.display_currency.value = s.display_currency;
   document.querySelectorAll(".display-cur-label").forEach((el) => (el.textContent = s.display_currency));
   document.querySelectorAll(".convert-toggle").forEach((el) => (el.checked = state.showConverted));
+  applyDefaultCurrencies();
 }
 
 // Amount in the currency it was created in, or converted when the toggle is on and a rate path exists.
@@ -489,6 +490,26 @@ function syncScheduledCurrency() {
   const f = $("form-scheduled").elements;
   $("sch-currency-hint").textContent = chargeHint(accCurrencyOf(f.account_id.value), f.currency_code.value, "")
     .replace("Se descontará de la cuenta", "Al aplicarlo se descontará de la cuenta");
+}
+// New accounts, budgets and scheduled payments start in the display currency. Once the user
+// picks another one it is left alone (until the form is reset); edit mode never touches it.
+const DEFAULT_CURRENCY_FORMS = { "form-account": "account", "form-budget": "budget", "form-scheduled": "scheduled" };
+function applyDefaultCurrencies() {
+  if (state.currencies.has(state.displayCurrency)) {
+    for (const [id, kind] of Object.entries(DEFAULT_CURRENCY_FORMS)) {
+      const sel = $(id).elements.currency_code;
+      if (state.editing[kind] === null && !sel.dataset.touched) sel.value = state.displayCurrency;
+    }
+  }
+  syncScheduledCurrency();
+}
+for (const id of Object.keys(DEFAULT_CURRENCY_FORMS)) {
+  const form = $(id);
+  form.elements.currency_code.addEventListener("change", (ev) => { ev.target.dataset.touched = "1"; });
+  form.addEventListener("reset", () => {
+    delete form.elements.currency_code.dataset.touched;
+    setTimeout(applyDefaultCurrencies); // after the reset has restored the field
+  });
 }
 $("sch-currency").addEventListener("change", syncScheduledCurrency);
 $("form-scheduled").elements.account_id.addEventListener("change", syncScheduledCurrency);

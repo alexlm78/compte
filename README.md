@@ -70,6 +70,10 @@ absent when the item is already in the display currency or no rate path exists. 
 Presupuestos (*Mostrar importes convertidos a XXX*, remembered in the browser) switches every list between the
 converted amount (original in parentheses) and the **currency each item was created in**.
 
+The forms for new accounts, budgets and scheduled payments preselect the display currency. Once another currency is
+picked it is kept, and every saved account/budget/payment keeps the currency it was created with (changing the
+display currency later does not touch existing ones).
+
 ### Monthly income and expenses
 
 `GET /api/totals?from=&to=` sums income and expenses (payments count as expenses) in a date range, converted to the
