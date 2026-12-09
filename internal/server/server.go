@@ -48,6 +48,9 @@ func New(s *store.Store, opts Options) http.Handler {
 	protected("POST /api/currencies", srv.createCurrency)
 	protected("PUT /api/currencies/{code}", srv.updateCurrency)
 	protected("DELETE /api/currencies/{code}", srv.deleteCurrency)
+	protected("GET /api/settings", srv.getSettings)
+	protected("PUT /api/settings", srv.putSettings)
+	protected("GET /api/summary", srv.summary)
 	protected("GET /api/exchange-rates", srv.listRates)
 	protected("POST /api/exchange-rates", srv.createRate)
 	protected("DELETE /api/exchange-rates/{id}", srv.deleteRate)
@@ -147,10 +150,12 @@ func (s *Server) applyScheduled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		PaidOn string `json:"paid_on"`
+		PaidOn     string `json:"paid_on"`
+		Rate       string `json:"rate"`        // only for payments billed in another currency
+		RateSource string `json:"rate_source"` // manual | banguat
 	}
 	_ = json.NewDecoder(r.Body).Decode(&in) // body optional
-	v, err := s.store.ApplyPayment(id, in.PaidOn)
+	v, err := s.store.ApplyPaymentWithRate(id, in.PaidOn, in.Rate, in.RateSource)
 	respond(w, v, err, http.StatusCreated)
 }
 

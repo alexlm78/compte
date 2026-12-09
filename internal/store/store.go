@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -100,13 +101,68 @@ type Transaction struct {
 	TransferGroup *string `json:"transfer_group,omitempty"`
 	// Type is the display type: payment | expense | income | transfer.
 	Type string `json:"type"`
+
+	// Billed in another currency than the account's. Input: charged_currency +
+	// charged_minor (amount in that currency; amount_minor is then computed) and an
+	// optional rate/rate_source, else the latest stored rate is used. Output: the
+	// original billed amount; amount_minor is always in the account's currency.
+	ChargedCurrency *string `json:"charged_currency,omitempty"`
+	ChargedMinor    *int64  `json:"charged_minor,omitempty"`
+	Rate            string  `json:"rate,omitempty"`
+	RateSource      string  `json:"rate_source,omitempty"`
+}
+
+// applyCharge resolves a transaction's billed currency: it sets AmountMinor (account
+// currency) and the charged_* fields, or clears them when no conversion is needed.
+func (s *Store) applyCharge(t *Transaction) (*RateInput, error) {
+	if !wantsCharge(*t) {
+		t.ChargedCurrency, t.ChargedMinor, t.Rate, t.RateSource = nil, nil, "", ""
+		return nil, nil
+	}
+	var cm int64
+	if t.ChargedMinor != nil {
+		cm = *t.ChargedMinor
+	}
+	conv, err := s.convertCharge(t.AccountID, *t.ChargedCurrency, cm, t.Rate, t.RateSource, t.OccurredOn)
+	if err != nil {
+		return nil, err
+	}
+	t.AmountMinor = conv.AccountMinor
+	if !conv.Charged { // billed in the account's own currency: nothing to remember
+		t.ChargedCurrency, t.ChargedMinor, t.Rate, t.RateSource = nil, nil, "", ""
+		return nil, nil
+	}
+	code := strings.ToUpper(strings.TrimSpace(*t.ChargedCurrency))
+	t.ChargedCurrency, t.Rate, t.RateSource = &code, conv.Rate, conv.Source
+	return conv.NewRate, nil
 }
 
 func (s *Store) CreateTransaction(t Transaction) (Transaction, error) {
 	if err := s.checkBudgetCurrency(t.AccountID, t.BudgetID); err != nil {
 		return t, err
 	}
-	return createTransaction(s.DB, t)
+	if t.OccurredOn == "" {
+		t.OccurredOn = time.Now().Format(DateLayout)
+	}
+	newRate, err := s.applyCharge(&t)
+	if err != nil {
+		return t, err
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return t, err
+	}
+	defer tx.Rollback()
+	out, err := createTransaction(tx, t)
+	if err != nil {
+		return out, err
+	}
+	if newRate != nil {
+		if _, err := saveRate(tx, *newRate); err != nil {
+			return out, err
+		}
+	}
+	return out, tx.Commit()
 }
 
 // checkBudgetCurrency: a transaction linked to a budget must use the same currency as that budget.
@@ -139,9 +195,11 @@ func createTransaction(e execer, t Transaction) (Transaction, error) {
 		t.OccurredOn = time.Now().Format(DateLayout)
 	}
 	res, err := e.Exec(
-		`INSERT INTO transactions (account_id, category_id, budget_id, kind, amount_minor, description, occurred_on)
-		 VALUES (?,?,?,?,?,?,?)`,
-		t.AccountID, t.CategoryID, t.BudgetID, t.Kind, t.AmountMinor, t.Description, t.OccurredOn)
+		`INSERT INTO transactions (account_id, category_id, budget_id, kind, amount_minor, description, occurred_on,
+		                          charged_currency, charged_minor)
+		 VALUES (?,?,?,?,?,?,?,?,?)`,
+		t.AccountID, t.CategoryID, t.BudgetID, t.Kind, t.AmountMinor, t.Description, t.OccurredOn,
+		t.ChargedCurrency, t.ChargedMinor)
 	if err != nil {
 		return t, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
@@ -161,7 +219,8 @@ func (s *Store) ListTransactionsRange(accountID int64, from, to string, limit in
 	}
 	rows, err := s.DB.Query(`
 		SELECT id, account_id, category_id, budget_id, kind, amount_minor, description, occurred_on,
-		       transfer_group, CASE WHEN transfer_group IS NOT NULL THEN 'transfer' ELSE kind END
+		       transfer_group, CASE WHEN transfer_group IS NOT NULL THEN 'transfer' ELSE kind END,
+		       charged_currency, charged_minor
 		FROM transactions
 		WHERE (? = 0 OR account_id = ?) AND (? = '' OR occurred_on >= ?) AND (? = '' OR occurred_on <= ?)
 		ORDER BY occurred_on DESC, id DESC LIMIT ?`,
@@ -174,7 +233,8 @@ func (s *Store) ListTransactionsRange(accountID int64, from, to string, limit in
 	for rows.Next() {
 		var t Transaction
 		if err := rows.Scan(&t.ID, &t.AccountID, &t.CategoryID, &t.BudgetID, &t.Kind,
-			&t.AmountMinor, &t.Description, &t.OccurredOn, &t.TransferGroup, &t.Type); err != nil {
+			&t.AmountMinor, &t.Description, &t.OccurredOn, &t.TransferGroup, &t.Type,
+			&t.ChargedCurrency, &t.ChargedMinor); err != nil {
 			return nil, err
 		}
 		out = append(out, t)

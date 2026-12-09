@@ -185,6 +185,8 @@ type CalendarEvent struct {
 	AccountID    int64  `json:"account_id"`
 	TxID         *int64 `json:"transaction_id,omitempty"`
 	PaymentID    *int64 `json:"scheduled_payment_id,omitempty"`
+	// Amount in the display currency; omitted when already in it or no rate path exists.
+	Display *AmountDisplay `json:"display,omitempty"`
 }
 
 const maxCalendarDays = 70
@@ -231,14 +233,6 @@ func (s *Store) Calendar(from, to string, today time.Time) ([]CalendarEvent, err
 	if err != nil {
 		return nil, err
 	}
-	cur := map[int64]string{}
-	accs, err := s.ListAllAccounts()
-	if err != nil {
-		return nil, err
-	}
-	for _, a := range accs {
-		cur[a.ID] = a.CurrencyCode
-	}
 	todayStr := today.Format(DateLayout)
 	for _, p := range pays {
 		due, active := p.NextDueOn, true
@@ -250,9 +244,18 @@ func (s *Store) Calendar(from, to string, today time.Time) ([]CalendarEvent, err
 				}
 				pid := p.ID
 				out = append(out, CalendarEvent{Date: due, Type: "payment", Status: status, Title: p.Name,
-					AmountMinor: p.AmountMinor, CurrencyCode: cur[p.AccountID], AccountID: p.AccountID, PaymentID: &pid})
+					AmountMinor: p.AmountMinor, CurrencyCode: p.CurrencyCode, AccountID: p.AccountID, PaymentID: &pid})
 			}
 			due, active = NextDue(due, p.Frequency)
+		}
+	}
+	conv, err := s.newConverter()
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Display, err = conv.display(out[i].AmountMinor, out[i].CurrencyCode); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil

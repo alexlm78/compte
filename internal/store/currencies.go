@@ -18,6 +18,7 @@ type Currency struct {
 	Budgets      int    `json:"budgets"`
 	Scheduled    int    `json:"scheduled"`    // scheduled payments (via their account)
 	Transactions int    `json:"transactions"` // movements (via their account)
+	Charges      int    `json:"charges"`      // payments and movements billed in this currency while paid from an account in another
 }
 
 // CurrencyInput: MinorUnit is a pointer so 0 decimals (JPY) is distinguishable from "omitted".
@@ -34,12 +35,14 @@ const currencySelect = `
 	  (SELECT COUNT(*) FROM accounts a WHERE a.currency_code = c.code),
 	  (SELECT COUNT(*) FROM budgets b WHERE b.currency_code = c.code),
 	  (SELECT COUNT(*) FROM scheduled_payments p JOIN accounts a ON a.id = p.account_id WHERE a.currency_code = c.code),
-	  (SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE a.currency_code = c.code)
+	  (SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE a.currency_code = c.code),
+	  (SELECT COUNT(*) FROM scheduled_payments p WHERE p.currency_code = c.code)
+	  + (SELECT COUNT(*) FROM transactions t WHERE t.charged_currency = c.code)
 	FROM currencies c`
 
 func scanCurrency(sc interface{ Scan(...any) error }) (Currency, error) {
 	var c Currency
-	err := sc.Scan(&c.Code, &c.Name, &c.MinorUnit, &c.Accounts, &c.Budgets, &c.Scheduled, &c.Transactions)
+	err := sc.Scan(&c.Code, &c.Name, &c.MinorUnit, &c.Accounts, &c.Budgets, &c.Scheduled, &c.Transactions, &c.Charges)
 	return c, err
 }
 
@@ -112,9 +115,9 @@ func (s *Store) UpdateCurrency(code string, in CurrencyInput) (Currency, error) 
 	if err != nil {
 		return Currency{}, err
 	}
-	if unit != cur.MinorUnit && cur.Accounts+cur.Budgets > 0 {
-		return Currency{}, fmt.Errorf("%w: cannot change decimals: used by %d accounts and %d budgets",
-			ErrConflict, cur.Accounts, cur.Budgets)
+	if unit != cur.MinorUnit && cur.Accounts+cur.Budgets+cur.Charges > 0 {
+		return Currency{}, fmt.Errorf("%w: cannot change decimals: used by %d accounts, %d budgets and %d payments/movements billed in it",
+			ErrConflict, cur.Accounts, cur.Budgets, cur.Charges)
 	}
 	if _, err := s.DB.Exec(`UPDATE currencies SET name = ?, minor_unit = ? WHERE code = ?`, name, unit, code); err != nil {
 		return Currency{}, err
@@ -128,9 +131,12 @@ func (s *Store) DeleteCurrency(code string) error {
 	if err != nil {
 		return err
 	}
-	if cur.Accounts+cur.Budgets > 0 {
-		return fmt.Errorf("%w: currency %s is used by %d accounts and %d budgets",
-			ErrConflict, code, cur.Accounts, cur.Budgets)
+	if cur.Accounts+cur.Budgets+cur.Charges > 0 {
+		return fmt.Errorf("%w: currency %s is used by %d accounts, %d budgets and %d payments/movements billed in it",
+			ErrConflict, code, cur.Accounts, cur.Budgets, cur.Charges)
+	}
+	if set, err := s.GetSettings(); err == nil && set.DisplayCurrency == code {
+		return fmt.Errorf("%w: %s is the display currency; choose another in Propiedades first", ErrConflict, code)
 	}
 	// stored exchange rates are reference data: they go with the currency
 	tx, err := s.DB.Begin()

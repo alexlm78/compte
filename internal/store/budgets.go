@@ -92,6 +92,17 @@ type BudgetStatus struct {
 	SpentMinor   int64   `json:"spent_minor"`
 	RemainingMin int64   `json:"remaining_minor"`
 	Over         bool    `json:"over"`
+	// Display: the same figures in the display currency. Omitted when the budget is
+	// already in that currency or no exchange rate path exists.
+	Display *BudgetDisplay `json:"display,omitempty"`
+}
+
+type BudgetDisplay struct {
+	Currency       string `json:"currency"`
+	LimitMinor     int64  `json:"limit_minor"`
+	SpentMinor     int64  `json:"spent_minor"`
+	RemainingMinor int64  `json:"remaining_minor"`
+	Via            string `json:"via,omitempty"`
 }
 
 // validateBudget normalizes and checks the fields shared by create and update.
@@ -233,5 +244,29 @@ func (s *Store) BudgetStatuses() ([]BudgetStatus, error) {
 		b.Over = b.RemainingMin < 0
 		out = append(out, b)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close() // single connection: free it before the converter queries rates
+	conv, err := s.newConverter()
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		b := &out[i]
+		limit, err := conv.display(b.LimitMinor, b.CurrencyCode)
+		if err != nil {
+			return nil, err
+		}
+		spent, err := conv.display(b.SpentMinor, b.CurrencyCode)
+		if err != nil {
+			return nil, err
+		}
+		if limit != nil && spent != nil {
+			// remaining = limit - spent after converting, so the three figures add up
+			b.Display = &BudgetDisplay{Currency: limit.Currency, LimitMinor: limit.Minor, SpentMinor: spent.Minor,
+				RemainingMinor: limit.Minor - spent.Minor, Via: limit.Via}
+		}
+	}
+	return out, nil
 }

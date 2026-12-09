@@ -63,6 +63,124 @@ test("banguat client sends SOAP request and handles HTTP errors", async () => {
   await assert.rejects(banguatClient("https://example.test/ws", down).today());
 });
 
+test("settings and converted summary", () => {
+  const s = newStore();
+  assert.equal(s.getSettings().display_currency, "USD");
+  assert.throws(() => s.setSettings({ display_currency: "ZZZ" }), InvalidError);
+
+  s.createAccount({ name: "USD", currency_code: "USD", opening_minor: 10000 });
+  s.createAccount({ name: "GTQ", currency_code: "GTQ", opening_minor: 76529 });
+  s.createAccount({ name: "EUR", currency_code: "EUR", opening_minor: 9200 });
+  s.createAccount({ name: "MXN", currency_code: "MXN", opening_minor: 5000 });
+
+  let sum = s.summary();
+  assert.equal(sum.total_minor, 10000);
+  assert.deepEqual(sum.missing, ["EUR", "GTQ", "MXN"]);
+
+  s.saveRate({ from: "USD", to: "GTQ", rate: "7.6529", source: "banguat" });
+  s.saveRate({ from: "USD", to: "EUR", rate: "0.92" });
+  sum = s.summary();
+  assert.equal(sum.total_minor, 30000); // 100 USD + 765.29 GTQ + 92.00 EUR, all worth 100 USD
+  assert.deepEqual(sum.missing, ["MXN"]);
+
+  assert.equal(s.setSettings({ display_currency: " gtq " }).display_currency, "GTQ");
+  sum = s.summary();
+  const eur = sum.accounts.find((a) => a.currency_code === "EUR")!;
+  assert.equal(eur.via, "USD");
+  assert.equal(eur.converted_minor, 76529);
+  assert.equal(sum.total_minor, 76529 * 3);
+
+  assert.throws(() => s.deleteCurrency("GTQ"), ConflictError);
+});
+
+test("budgets, scheduled payments, reminders and calendar carry display-currency amounts", () => {
+  const s = newStore(); // display currency USD
+  const gtq = s.createAccount({ name: "GTQ", currency_code: "GTQ", opening_minor: 1000000 });
+  s.saveRate({ from: "USD", to: "GTQ", rate: "7.6529", source: "banguat" });
+
+  const b = s.createBudget({ name: "Food", currency_code: "GTQ", limit_minor: 765290, period_start: "2026-12-01", period_end: "2026-12-31" });
+  const same = s.createBudget({ name: "Same", currency_code: "USD", limit_minor: 100, period_start: "2026-12-01", period_end: "2026-12-31" });
+  s.createTransaction({ account_id: gtq.id, kind: "expense", amount_minor: 153058, budget_id: b.id, occurred_on: "2026-12-05" });
+  const st = s.budgetStatuses();
+  const d = st.find((x) => x.id === b.id)!.display!;
+  assert.deepEqual([d.currency, d.limit_minor, d.spent_minor, d.remaining_minor], ["USD", 100000, 20000, 80000]);
+  assert.equal(st.find((x) => x.id === same.id)!.display, undefined);
+
+  const p = s.createScheduledPayment({ name: "Internet", account_id: gtq.id, amount_minor: 76529, next_due_on: "2026-12-20" });
+  const list = s.listScheduledPayments();
+  assert.equal(list[0]?.currency_code, "GTQ");
+  assert.equal(list[0]?.account_currency, "GTQ");
+  assert.equal(list[0]?.display?.minor, 10000);
+
+  const ev = s.calendar("2026-12-01", "2026-12-31", new Date("2026-12-09T00:00:00Z"));
+  assert.equal(ev.find((e) => e.scheduled_payment_id === p.id)?.display?.minor, 10000);
+  assert.equal(ev.find((e) => e.transaction_id !== undefined)?.display?.minor, 20000);
+
+  s.generateReminders(new Date("2026-12-19T00:00:00Z"));
+  const rem = s.pendingReminders();
+  assert.equal(rem[0]?.amount_minor, 76529);
+  assert.equal(rem[0]?.currency_code, "GTQ");
+  assert.equal(rem[0]?.display?.minor, 10000);
+
+  // no rate path: no display, no error
+  const mxn = s.createAccount({ name: "MXN", currency_code: "MXN" });
+  s.createScheduledPayment({ name: "Peso", account_id: mxn.id, amount_minor: 500, next_due_on: "2026-12-21" });
+  assert.equal(s.listScheduledPayments().find((x) => x.name === "Peso")?.display, undefined);
+});
+
+test("charge currency on movements and scheduled payments", () => {
+  const s = newStore();
+  const gtq = s.createAccount({ name: "GTQ", currency_code: "GTQ", opening_minor: 1000000 });
+  const bal = () => s.listAccounts().find((a) => a.id === gtq.id)!.balance_minor;
+
+  assert.throws(() => s.createTransaction({ account_id: gtq.id, kind: "expense", charged_currency: "USD", charged_minor: 1000 }), InvalidError);
+  assert.throws(() => s.createTransaction({ account_id: gtq.id, kind: "expense", charged_currency: "USD" }), InvalidError);
+  assert.equal(s.listRates().length, 0);
+
+  const tx = s.createTransaction({
+    account_id: gtq.id, kind: "expense", charged_currency: "USD", charged_minor: 1000, rate: "7.6529",
+    rate_source: "banguat", occurred_on: "2026-12-09",
+  });
+  assert.equal(tx.amount_minor, 7653);
+  assert.equal(tx.charged_minor, 1000);
+  assert.equal(bal(), 1000000 - 7653);
+  assert.equal(s.listRates()[0]?.source, "banguat");
+  assert.equal(s.listTransactions(gtq.id)[0]?.charged_currency, "USD");
+
+  // stored rate used when none is given; billed in the account's own currency = plain movement
+  assert.equal(s.createTransaction({ account_id: gtq.id, kind: "expense", charged_currency: "USD", charged_minor: 100 }).amount_minor, 765);
+  const plain = s.createTransaction({ account_id: gtq.id, kind: "expense", charged_currency: "GTQ", charged_minor: 500 });
+  assert.equal(plain.amount_minor, 500);
+  assert.equal(plain.charged_currency, null);
+
+  // editing: same amount keeps the billed info, a re-bill recomputes, a changed amount drops it
+  const kept = s.updateTransaction(tx.id, { account_id: gtq.id, kind: "expense", amount_minor: tx.amount_minor, occurred_on: "2026-12-09" });
+  assert.equal(kept.charged_minor, 1000);
+  const re = s.updateTransaction(tx.id, { account_id: gtq.id, kind: "expense", charged_currency: "USD", charged_minor: 2000, rate: "7.7" });
+  assert.equal(re.amount_minor, 15400);
+  assert.equal(re.charged_minor, 2000);
+  const dropped = s.updateTransaction(tx.id, { account_id: gtq.id, kind: "expense", amount_minor: 9999, occurred_on: "2026-12-09" });
+  assert.equal(dropped.charged_currency, null);
+
+  // scheduled payment billed in USD from the GTQ account
+  const p = s.createScheduledPayment({ name: "SaaS", account_id: gtq.id, amount_minor: 2000, currency_code: " usd ", next_due_on: "2026-12-20" });
+  assert.equal(p.currency_code, "USD");
+  assert.equal(p.account_currency, "GTQ");
+  assert.throws(() => s.createScheduledPayment({ name: "Bad", account_id: gtq.id, amount_minor: 1, currency_code: "ZZZ", next_due_on: "2026-12-20" }), InvalidError);
+  assert.equal(s.createScheduledPayment({ name: "Plain", account_id: gtq.id, amount_minor: 100, currency_code: "GTQ", next_due_on: "2026-12-21" }).currency_code, "GTQ");
+
+  const before = bal();
+  const applied = s.applyPayment(p.id, "2026-12-20", "7.8", "manual");
+  assert.equal(applied.amount_minor, 15600);
+  assert.equal(applied.charged_minor, 2000);
+  assert.equal(bal(), before - 15600);
+  assert.equal(s.applyPayment(p.id, "2027-01-20").amount_minor, 15600); // newest stored rate
+
+  // can't delete or re-scale a currency payments/movements are billed in
+  assert.throws(() => s.deleteCurrency("USD"), ConflictError);
+  assert.throws(() => s.updateCurrency("USD", { name: "US Dollar", minor_unit: 0 }), ConflictError);
+});
+
 test("rates CRUD and cross-currency transfers", () => {
   const s = newStore();
   const usd = s.createAccount({ name: "USD", currency_code: "USD", opening_minor: 100000 });

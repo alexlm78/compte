@@ -4,6 +4,9 @@ const state = {
   currencies: new Map(), accounts: new Map(), budgets: new Map(), categories: new Map(),
   scheduled: new Map(), txs: new Map(), colors: [], events: [], selectedDate: null,
   rates: [], // exchange rate history, newest first
+  displayCurrency: "USD",
+  // Show amounts converted to the display currency (true) or in the currency they were created in (false).
+  showConverted: localStorage.getItem("compte.showConverted") !== "0",
   // id being edited, or null (create mode)
   editing: { budget: null, category: null, account: null, transaction: null, scheduled: null, currency: null },
 };
@@ -159,12 +162,20 @@ async function loadCurrencies() {
     sel.innerHTML = list.map((c) => `<option value="${esc(c.code)}">${esc(c.code)} – ${esc(c.name)}</option>`).join("");
     if (prev && state.currencies.has(prev)) sel.value = prev;
   });
+  // "billing currency" pickers: empty = the account's own currency
+  document.querySelectorAll("select.currencies-optional").forEach((sel) => {
+    const prev = sel.value;
+    sel.innerHTML = `<option value="">— la de la cuenta —</option>` +
+      list.map((c) => `<option value="${esc(c.code)}">${esc(c.code)} – ${esc(c.name)}</option>`).join("");
+    if (prev && state.currencies.has(prev)) sel.value = prev;
+  });
   $("currency-list").innerHTML = list.length ? list.map((c) => {
     const usage = [
       plural(c.accounts, "cuenta", "cuentas"),
       plural(c.scheduled, "pago programado", "pagos programados"),
       plural(c.transactions, "movimiento", "movimientos"),
       plural(c.budgets, "presupuesto", "presupuestos"),
+      plural(c.charges, "cobro en esta moneda", "cobros en esta moneda"),
     ].join(" · ");
     return li(
       `<strong>${esc(c.code)}</strong> ${esc(c.name)} <span class="muted">· ${c.minor_unit} decimales<br>${usage}</span>`,
@@ -174,6 +185,31 @@ async function loadCurrencies() {
       </span>`);
   }).join("") : empty;
 }
+
+async function loadSettings() {
+  const s = await api("GET", "/api/settings");
+  state.displayCurrency = s.display_currency;
+  $("form-settings").elements.display_currency.value = s.display_currency;
+  document.querySelectorAll(".display-cur-label").forEach((el) => (el.textContent = s.display_currency));
+  document.querySelectorAll(".convert-toggle").forEach((el) => (el.checked = state.showConverted));
+}
+
+// Amount in the currency it was created in, or converted when the toggle is on and a rate path exists.
+// `display` is the server's conversion ({currency, minor, via}), absent when same currency or no rate.
+function amt(minor, cur, display, cls = "amount") {
+  const native = fmt(minor, cur);
+  if (!state.showConverted || cur === state.displayCurrency) return `<span class="${cls}">${native}</span>`;
+  if (!display) return `<span class="${cls}">${native}</span> <span class="muted">sin tipo de cambio</span>`;
+  const via = display.via ? `, vía ${esc(display.via)}` : "";
+  return `<span class="${cls}">≈ ${fmt(display.minor, display.currency)}</span> <span class="muted">(${native}${via})</span>`;
+}
+
+document.querySelectorAll(".convert-toggle").forEach((box) => box.addEventListener("change", () => {
+  state.showConverted = box.checked;
+  localStorage.setItem("compte.showConverted", box.checked ? "1" : "0");
+  document.querySelectorAll(".convert-toggle").forEach((el) => (el.checked = box.checked));
+  refresh();
+}));
 
 async function loadRates() {
   state.rates = await api("GET", "/api/exchange-rates");
@@ -188,6 +224,8 @@ async function loadRates() {
       `<button type="button" class="danger" data-del-rate="${r.id}" aria-label="Eliminar tipo de cambio ${esc(r.from)} a ${esc(r.to)}">×</button>`);
   }).join("") : '<li class="muted">Sin tipos de cambio guardados</li>';
   syncRate();
+  syncCharge();
+  syncScheduledCurrency();
 }
 
 async function loadCategories() {
@@ -211,9 +249,15 @@ async function loadBudgets() {
     ? rows.map((b) => {
         const pct = b.limit_minor > 0 ? Math.min(100, Math.round((b.spent_minor / b.limit_minor) * 100)) : (b.spent_minor > 0 ? 100 : 0);
         const cat = b.category_name ? ` · ${esc(b.category_name)}` : "";
+        // converted view uses the display currency for all three figures; the original stays in parentheses
+        const conv = state.showConverted && b.display;
+        const show = (minor, dispMinor) => conv ? fmt(dispMinor, b.display.currency) : fmt(minor, b.currency_code);
         const left = b.over
-          ? `<span class="neg">excedido por ${fmt(-b.remaining_minor, b.currency_code)}</span>`
-          : `<span class="muted">quedan ${fmt(b.remaining_minor, b.currency_code)}</span>`;
+          ? `<span class="neg">excedido por ${show(-b.remaining_minor, -(b.display?.remaining_minor ?? 0))}</span>`
+          : `<span class="muted">quedan ${show(b.remaining_minor, b.display?.remaining_minor ?? 0)}</span>`;
+        const note = conv
+          ? ` <span class="muted">(${fmt(b.spent_minor, b.currency_code)} / ${fmt(b.limit_minor, b.currency_code)}${b.display.via ? `, vía ${esc(b.display.via)}` : ""})</span>`
+          : (state.showConverted && b.currency_code !== state.displayCurrency ? ` <span class="muted">sin tipo de cambio</span>` : "");
         return `<li class="stack">
           <div class="row"><span>${esc(b.name)} <span class="muted">${cat} · ${esc(b.period_start)} → ${esc(b.period_end)}</span></span>
             <span class="actions">
@@ -221,7 +265,7 @@ async function loadBudgets() {
               <button type="button" class="danger" data-del-budget="${b.id}" aria-label="Eliminar ${esc(b.name)}">×</button>
             </span></div>
           <progress class="${b.over ? "over" : ""}" max="100" value="${pct}"></progress>
-          <div class="row"><span class="amount">${fmt(b.spent_minor, b.currency_code)} / ${fmt(b.limit_minor, b.currency_code)}</span>${left}</div>
+          <div class="row"><span><span class="amount">${show(b.spent_minor, b.display?.spent_minor ?? 0)} / ${show(b.limit_minor, b.display?.limit_minor ?? 0)}</span>${note}</span>${left}</div>
         </li>`;
       }).join("")
     : empty;
@@ -241,7 +285,24 @@ async function loadAccounts() {
   const bal = (a) => `<span class="amount ${a.balance_minor < 0 ? "neg" : ""}">${fmt(a.balance_minor, a.currency_code)}</span>`;
   const name = (a) => `${esc(a.name)} <span class="muted">· ${esc(a.currency_code)}</span>`;
 
-  $("dash-accounts").innerHTML = active.length ? active.map((a) => li(name(a), bal(a))).join("") : empty;
+  const sum = await api("GET", "/api/summary");
+  const conv = new Map(sum.accounts.map((r) => [r.id, r]));
+  // native balance, plus the converted amount when the currency differs from the display one
+  const dashBal = (a) => {
+    const r = conv.get(a.id);
+    if (a.currency_code === sum.currency || !r) return bal(a);
+    const c = r.converted_minor === null
+      ? `<span class="muted">sin tipo de cambio</span>`
+      : `<span class="muted">≈ ${fmt(r.converted_minor, sum.currency)}${r.via ? ` (vía ${esc(r.via)})` : ""}</span>`;
+    return `${bal(a)} ${c}`;
+  };
+  $("dash-total").innerHTML = active.length
+    ? `<span class="muted">Total en ${esc(sum.currency)}</span> <span class="amount ${sum.total_minor < 0 ? "neg" : ""}">${fmt(sum.total_minor, sum.currency)}</span>`
+    : "";
+  $("dash-total-note").textContent = sum.missing.length
+    ? `No incluye cuentas en ${sum.missing.join(", ")}: falta un tipo de cambio hacia ${sum.currency}.`
+    : "";
+  $("dash-accounts").innerHTML = active.length ? active.map((a) => li(name(a), dashBal(a))).join("") : empty;
   $("accounts").innerHTML =
     (active.length
       ? active.map((a) => li(name(a),
@@ -260,12 +321,13 @@ async function loadScheduled() {
   state.scheduled = new Map(rows.map((p) => [p.id, p]));
   $("scheduled").innerHTML = rows.length
     ? rows.map((p) => {
-        const cur = state.accounts.get(p.account_id)?.currency_code ?? "USD";
         const overdue = p.next_due_on < todayStr();
+        // billed in another currency than the account's: say which account pays it
+        const billed = p.currency_code !== p.account_currency ? ` · se descuenta de ${esc(state.accounts.get(p.account_id)?.name ?? "")} (${esc(p.account_currency)})` : "";
         return li(
           `<span class="lead">${dot("payment", overdue ? "overdue" : "scheduled")} ${esc(p.name)}</span>
-           <span class="muted">· vence ${esc(p.next_due_on)} · ${esc(p.frequency)}</span>`,
-          `<span class="actions"><span class="amount">${fmt(p.amount_minor, cur)}</span>
+           <span class="muted">· vence ${esc(p.next_due_on)} · ${esc(p.frequency)}${billed}</span>`,
+          `<span class="actions">${amt(p.amount_minor, p.currency_code, p.display)}
            <button type="button" class="secondary" data-apply="${p.id}">Aplicar</button>
            ${editBtn("data-edit-scheduled", p.id, p.name)}${delBtn("data-del-scheduled", p.id, p.name)}</span>`);
       }).join("")
@@ -275,7 +337,8 @@ async function loadScheduled() {
 async function loadReminders() {
   const rows = await api("GET", "/api/reminders");
   $("reminders-card").hidden = rows.length === 0;
-  $("reminders").innerHTML = rows.map((r) => li(esc(r.name), `<span class="muted">vence ${esc(r.due_on)}</span>`)).join("");
+  $("reminders").innerHTML = rows.map((r) => li(esc(r.name),
+    `<span class="muted">vence ${esc(r.due_on)}</span> ${amt(r.amount_minor, r.currency_code, r.display)}`)).join("");
 }
 
 // Movements list: the selected calendar day, or the latest ones.
@@ -291,7 +354,7 @@ async function loadPayments() {
     return li(
       `<span class="lead">${dot("payment", e.status)} <span class="item-title">${esc(e.title)}</span></span>
        <span class="muted">· ${e.status === "overdue" ? "vencido" : "programado"}</span>`,
-      `<span class="actions"><span class="amount">${fmt(e.amount_minor, e.currency_code)}</span>
+      `<span class="actions">${amt(e.amount_minor, e.currency_code, e.display)}
        ${next ? `<button type="button" class="secondary" data-apply="${e.scheduled_payment_id}">Aplicar</button>` : ""}</span>`);
   });
 
@@ -300,9 +363,11 @@ async function loadPayments() {
     const cur = a?.currency_code ?? "USD";
     const incoming = t.kind === "income";
     const dir = t.type === "transfer" ? (incoming ? " (entra)" : " (sale)") : "";
+    // billed in another currency: keep the original amount visible next to the account-currency one
+    const billed = t.charged_currency ? ` · cobrado ${fmt(t.charged_minor, t.charged_currency)}` : "";
     return li(
       `<span class="lead">${dot(t.type)} <span class="item-title">${esc(t.description || TYPE_LABEL[t.type])}</span></span>
-       <span class="muted">· ${esc(a?.name ?? "?")}${dir} · ${esc(t.occurred_on)}</span>`,
+       <span class="muted">· ${esc(a?.name ?? "?")}${dir} · ${esc(t.occurred_on)}${billed}</span>`,
       `<span class="actions"><span class="amount ${incoming ? "pos" : "neg"}">${incoming ? "+" : "−"}${fmt(t.amount_minor, cur)}</span>
        ${editBtn("data-edit-tx", t.id, t.description || TYPE_LABEL[t.type])}${delBtn("data-del-tx", t.id, t.description || TYPE_LABEL[t.type])}</span>`);
   });
@@ -328,6 +393,7 @@ async function loadCalendar() {
 async function refresh() {
   try {
     await loadCurrencies(); // first: amounts below format with each currency's decimals
+    await loadSettings();
     await Promise.all([loadAccounts(), loadCategories(), loadBudgets()]);
     await Promise.all([loadScheduled(), loadReminders(), loadRates()]);
     await loadCalendar();
@@ -356,12 +422,50 @@ function onSubmit(id, handler) {
   });
 }
 
-function amountFor(accountId, text) {
-  const cur = state.accounts.get(Number(accountId))?.currency_code;
+// Amount in minor units of `currency` (default: the account's own currency).
+function amountFor(accountId, text, currency) {
+  const cur = currency || state.accounts.get(Number(accountId))?.currency_code;
   const v = toMinor(text, decimals(cur));
   if (v === null || v <= 0) throw new Error("Monto inválido");
   return v;
 }
+
+// ---- billing currency (charged in another currency than the account's) ----
+const accCurrencyOf = (id) => state.accounts.get(Number(id))?.currency_code;
+const storedRate = (a, b) => state.rates.find((r) => (r.from === a && r.to === b) || (r.from === b && r.to === a));
+
+function chargeHint(accountCur, billedCur, rateTyped) {
+  if (!billedCur || billedCur === accountCur) return "";
+  const stored = storedRate(billedCur, accountCur);
+  if (rateTyped) return `Se descontará de la cuenta (${accountCur}) convertido con el tipo escrito.`;
+  return stored
+    ? `Se descontará de la cuenta (${accountCur}) convertido con el último tipo guardado: 1 ${stored.from} = ${stored.rate} ${stored.to} (${stored.rate_date}).`
+    : `No hay un tipo guardado ${billedCur} ↔ ${accountCur}: escríbelo o guárdalo en Cuentas y monedas.`;
+}
+
+function syncCharge() {
+  const f = $("form-tx").elements;
+  const accCur = accCurrencyOf(f.account_id.value);
+  const billed = f.charged_currency.value;
+  const cross = !!billed && !!accCur && billed !== accCur && $("tx-type").value !== "transfer";
+  $("charge-rate-label").hidden = !cross;
+  $("charge-rate-pair").textContent = cross ? `(1 ${billed} = ? ${accCur})` : "";
+  const orig = state.editing.transaction && state.txs.get(state.editing.transaction);
+  const keep = orig?.charged_currency && !billed
+    ? `Cobrado originalmente ${fmt(orig.charged_minor, orig.charged_currency)}. Si cambias el monto se pierde ese dato; elige una moneda para volver a convertir.` : "";
+  $("charge-hint").textContent = keep || chargeHint(accCur, billed, f.charge_rate.value.trim());
+}
+$("tx-charged").addEventListener("change", syncCharge);
+$("form-tx").elements.charge_rate.addEventListener("input", syncCharge);
+$("form-tx").elements.account_id.addEventListener("change", syncCharge);
+
+function syncScheduledCurrency() {
+  const f = $("form-scheduled").elements;
+  $("sch-currency-hint").textContent = chargeHint(accCurrencyOf(f.account_id.value), f.currency_code.value, "")
+    .replace("Se descontará de la cuenta", "Al aplicarlo se descontará de la cuenta");
+}
+$("sch-currency").addEventListener("change", syncScheduledCurrency);
+$("form-scheduled").elements.account_id.addEventListener("change", syncScheduledCurrency);
 
 onSubmit("form-account", async (f) => {
   const opening = toMinor(f.opening || "0", decimals(f.currency_code));
@@ -465,6 +569,11 @@ $("btn-banguat-save").addEventListener("click", async (ev) => {
   }
 });
 
+onSubmit("form-settings", async (f) => {
+  await api("PUT", "/api/settings", { display_currency: f.display_currency });
+  toast(`Los totales se mostrarán en ${f.display_currency}`);
+});
+
 onSubmit("form-rate", async (f) => {
   await api("POST", "/api/exchange-rates", {
     from: f.from, to: f.to, rate: f.rate.trim().replace(",", "."), rate_date: f.rate_date || undefined,
@@ -475,7 +584,12 @@ onSubmit("form-rate", async (f) => {
 onSubmit("form-tx", async (f) => {
   const editId = state.editing.transaction;
   if (editId) return saveTransactionEdit(editId, f);
-  const amount_minor = amountFor(f.account_id, f.amount);
+  // Billed in another currency: the typed amount is in that currency; the server converts.
+  const charge = f.type !== "transfer" && f.charged_currency
+    ? { charged_currency: f.charged_currency, charged_minor: amountFor(f.account_id, f.amount, f.charged_currency),
+        rate: f.charge_rate?.trim().replace(",", ".") || undefined }
+    : null;
+  const amount_minor = charge ? undefined : amountFor(f.account_id, f.amount);
   if (f.type === "transfer") {
     const rate = f.rate?.trim().replace(",", ".");
     const t = await api("POST", "/api/transfers", {
@@ -488,7 +602,7 @@ onSubmit("form-tx", async (f) => {
     return;
   }
   await api("POST", "/api/transactions", {
-    account_id: Number(f.account_id), kind: f.type, amount_minor,
+    account_id: Number(f.account_id), kind: f.type, amount_minor, ...charge,
     category_id: f.category_id ? Number(f.category_id) : undefined,
     budget_id: f.budget_id ? Number(f.budget_id) : undefined,
     description: f.description.trim(), occurred_on: f.occurred_on || undefined,
@@ -508,7 +622,8 @@ onSubmit("form-scheduled", async (f) => {
   const id = state.editing.scheduled;
   await api(id ? "PUT" : "POST", id ? `/api/scheduled-payments/${id}` : "/api/scheduled-payments", {
     name: f.name.trim(), account_id: Number(f.account_id),
-    amount_minor: amountFor(f.account_id, f.amount),
+    amount_minor: amountFor(f.account_id, f.amount, f.currency_code), // typed in the billing currency
+    currency_code: f.currency_code || undefined,
     frequency: f.frequency, next_due_on: f.next_due_on,
     remind_days_before: Number(f.remind_days_before),
   });
@@ -522,11 +637,18 @@ async function saveTransactionEdit(id, f) {
   if (!orig) throw new Error("El movimiento ya no está en la lista");
   const isTransfer = orig.type === "transfer";
   const accountId = isTransfer ? orig.account_id : Number(f.account_id); // disabled fields aren't in FormData
+  const rebill = !isTransfer && f.charged_currency; // re-convert from a billed amount in another currency
   const body = {
     account_id: accountId, kind: isTransfer ? orig.kind : f.type,
-    amount_minor: amountFor(accountId, f.amount),
     description: f.description.trim(), occurred_on: f.occurred_on || undefined,
   };
+  if (rebill) {
+    body.charged_currency = f.charged_currency;
+    body.charged_minor = amountFor(accountId, f.amount, f.charged_currency);
+    body.rate = f.charge_rate?.trim().replace(",", ".") || undefined;
+  } else {
+    body.amount_minor = amountFor(accountId, f.amount);
+  }
   if (!isTransfer) {
     body.category_id = f.category_id ? Number(f.category_id) : undefined;
     body.budget_id = f.budget_id ? Number(f.budget_id) : undefined;
@@ -568,7 +690,8 @@ function setEditMode(kind, id) {
     form.reset();
     if (kind === "transaction") lockTransferFields(false);
   }
-  if (kind === "transaction") syncRate(); // rate fields only apply when creating
+  if (kind === "transaction") { syncRate(); syncCharge(); } // rate fields only apply when creating
+  if (kind === "scheduled") syncScheduledCurrency();
   if (kind === "currency") { // code is the key: fixed once created; decimals unlocked again on reset
     form.elements.code.readOnly = !!id;
     if (!id) form.elements.minor_unit.disabled = false;
@@ -632,6 +755,7 @@ $("transactions").addEventListener("click", (ev) => {
   });
   syncTxType();
   lockTransferFields(transfer);
+  syncCharge();
   $("tab-pay").click();
 });
 
@@ -639,11 +763,12 @@ $("scheduled").addEventListener("click", (ev) => {
   const btn = ev.target.closest("[data-edit-scheduled]");
   const p = btn && state.scheduled.get(Number(btn.dataset.editScheduled));
   if (!p) return;
-  const cur = state.accounts.get(p.account_id)?.currency_code;
   startEdit("scheduled", {
-    id: p.id, name: p.name, account_id: p.account_id, amount: minorToText(p.amount_minor, cur),
+    id: p.id, name: p.name, account_id: p.account_id, amount: minorToText(p.amount_minor, p.currency_code),
+    currency_code: p.currency_code === p.account_currency ? "" : p.currency_code,
     frequency: p.frequency, next_due_on: p.next_due_on, remind_days_before: p.remind_days_before,
   });
+  syncScheduledCurrency();
 });
 
 $("currency-list").addEventListener("click", (ev) => {
@@ -652,7 +777,7 @@ $("currency-list").addEventListener("click", (ev) => {
   if (!c) return;
   startEdit("currency", { id: c.code, code: c.code, name: c.name, minor_unit: c.minor_unit });
   // decimals are locked by the API while accounts or budgets use the currency
-  $("form-currency").elements.minor_unit.disabled = c.accounts + c.budgets > 0;
+  $("form-currency").elements.minor_unit.disabled = c.accounts + c.budgets + c.charges > 0;
 });
 
 onSubmit("form-currency", async (f) => {
@@ -708,7 +833,7 @@ onDelete("scheduled", "data-del-scheduled", "/api/scheduled-payments", "Pago pro
   "¿Eliminar este pago programado? Los pagos ya aplicados se conservan.");
 onDelete("rate-list", "data-del-rate", "/api/exchange-rates", "Tipo de cambio eliminado", "¿Eliminar este tipo de cambio?");
 onDelete("currency-list", "data-del-currency", "/api/currencies", "Moneda eliminada",
-  "¿Eliminar esta moneda? Solo es posible si ninguna cuenta ni presupuesto la usa.");
+  "¿Eliminar esta moneda? Solo es posible si ninguna cuenta, presupuesto, pago ni movimiento la usa.");
 onDelete("categories", "data-del-category", "/api/categories", "Categoría eliminada", "¿Eliminar esta categoría?");
 
 // Accounts: delete when unused; if it has history the API answers 409 and we offer to archive.
@@ -752,8 +877,18 @@ async function onApply(ev) {
   const btn = ev.target.closest("[data-apply]");
   if (!btn) return;
   btn.disabled = true;
+  const url = `/api/scheduled-payments/${btn.dataset.apply}/apply`;
   try {
-    await api("POST", `/api/scheduled-payments/${btn.dataset.apply}/apply`, {});
+    try {
+      await api("POST", url, {});
+    } catch (e) {
+      // Billed in another currency and no stored rate: ask for one and retry once.
+      if (!/no exchange rate/.test(e.message)) throw e;
+      const pair = e.message.match(/for (\w+) → (\w+)/);
+      const rate = prompt(`No hay tipo de cambio guardado${pair ? ` (1 ${pair[1]} = ? ${pair[2]})` : ""}. Escríbelo para aplicar el pago:`);
+      if (!rate) throw new Error("Pago no aplicado: falta el tipo de cambio");
+      await api("POST", url, { rate: rate.trim().replace(",", "."), rate_source: "manual" });
+    }
     toast("Pago aplicado");
     await refresh();
   } catch (e) {

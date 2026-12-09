@@ -1,7 +1,9 @@
 package store
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -15,6 +17,13 @@ type ScheduledPayment struct {
 	NextDueOn        string `json:"next_due_on"`
 	RemindDaysBefore int    `json:"remind_days_before"`
 	Active           bool   `json:"active"`
+	// CurrencyCode is the currency amount_minor is billed in. Input: empty means the
+	// account's currency. Output: always the effective currency.
+	CurrencyCode string `json:"currency_code,omitempty"`
+	// Read-only: the account's own currency, and the amount in the display currency
+	// (omitted when it is the same currency or no rate path exists).
+	AccountCurrency string         `json:"account_currency,omitempty"`
+	Display         *AmountDisplay `json:"display,omitempty"`
 }
 
 func (s *Store) CreateScheduledPayment(p ScheduledPayment) (ScheduledPayment, error) {
@@ -24,22 +33,51 @@ func (s *Store) CreateScheduledPayment(p ScheduledPayment) (ScheduledPayment, er
 	if err := validateScheduled(&p); err != nil {
 		return p, err
 	}
+	stored, accCur, err := s.chargeCurrencyFor(p.AccountID, p.CurrencyCode)
+	if err != nil {
+		return p, err
+	}
 	res, err := s.DB.Exec(
-		`INSERT INTO scheduled_payments (account_id, category_id, name, amount_minor, frequency, next_due_on, remind_days_before)
-		 VALUES (?,?,?,?,?,?,?)`,
-		p.AccountID, p.CategoryID, p.Name, p.AmountMinor, p.Frequency, p.NextDueOn, p.RemindDaysBefore)
+		`INSERT INTO scheduled_payments (account_id, category_id, name, amount_minor, frequency, next_due_on, remind_days_before, currency_code)
+		 VALUES (?,?,?,?,?,?,?,?)`,
+		p.AccountID, p.CategoryID, p.Name, p.AmountMinor, p.Frequency, p.NextDueOn, p.RemindDaysBefore, stored)
 	if err != nil {
 		return p, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	p.ID, _ = res.LastInsertId()
 	p.Active = true
+	p.AccountCurrency, p.CurrencyCode = accCur, accCur
+	if stored != nil {
+		p.CurrencyCode = *stored
+	}
 	return p, nil
+}
+
+// chargeCurrencyFor validates the billing currency of a payment against its account.
+// stored is nil when it equals the account's currency (or is empty).
+func (s *Store) chargeCurrencyFor(accountID int64, code string) (stored *string, accountCurrency string, err error) {
+	if err := s.DB.QueryRow(`SELECT currency_code FROM accounts WHERE id = ?`, accountID).Scan(&accountCurrency); err != nil {
+		return nil, "", fmt.Errorf("%w: unknown account", ErrInvalid)
+	}
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if code == "" || code == accountCurrency {
+		return nil, accountCurrency, nil
+	}
+	if _, err := s.getCurrency(code); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, "", fmt.Errorf("%w: unknown currency %q", ErrInvalid, code)
+		}
+		return nil, "", err
+	}
+	return &code, accountCurrency, nil
 }
 
 func (s *Store) ListScheduledPayments() ([]ScheduledPayment, error) {
 	rows, err := s.DB.Query(`
-		SELECT id, account_id, category_id, name, amount_minor, frequency, next_due_on, remind_days_before, active
-		FROM scheduled_payments WHERE active = 1 ORDER BY next_due_on`)
+		SELECT p.id, p.account_id, p.category_id, p.name, p.amount_minor, p.frequency, p.next_due_on,
+		       p.remind_days_before, p.active, COALESCE(p.currency_code, a.currency_code), a.currency_code
+		FROM scheduled_payments p JOIN accounts a ON a.id = p.account_id
+		WHERE p.active = 1 ORDER BY p.next_due_on, p.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -48,23 +86,44 @@ func (s *Store) ListScheduledPayments() ([]ScheduledPayment, error) {
 	for rows.Next() {
 		var p ScheduledPayment
 		if err := rows.Scan(&p.ID, &p.AccountID, &p.CategoryID, &p.Name, &p.AmountMinor,
-			&p.Frequency, &p.NextDueOn, &p.RemindDaysBefore, &p.Active); err != nil {
+			&p.Frequency, &p.NextDueOn, &p.RemindDaysBefore, &p.Active, &p.CurrencyCode, &p.AccountCurrency); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close() // single connection: free it before the converter queries rates
+	conv, err := s.newConverter()
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Display, err = conv.display(out[i].AmountMinor, out[i].CurrencyCode); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // ApplyPayment turns the next occurrence of a scheduled payment into a real
 // transaction, records the application, and advances (or deactivates) the schedule.
 func (s *Store) ApplyPayment(id int64, paidOn string) (Transaction, error) {
+	return s.ApplyPaymentWithRate(id, paidOn, "", "")
+}
+
+// ApplyPaymentWithRate is ApplyPayment for payments billed in another currency than the
+// account's: the account is charged the converted amount, using rate (typed or from
+// Banguat) or else the latest stored rate. The original amount is kept on the transaction.
+func (s *Store) ApplyPaymentWithRate(id int64, paidOn, rate, rateSource string) (Transaction, error) {
 	var p ScheduledPayment
+	var billedIn *string
 	err := s.DB.QueryRow(`
-		SELECT id, account_id, category_id, name, amount_minor, frequency, next_due_on, remind_days_before, active
+		SELECT id, account_id, category_id, name, amount_minor, frequency, next_due_on, remind_days_before, active, currency_code
 		FROM scheduled_payments WHERE id = ?`, id).
 		Scan(&p.ID, &p.AccountID, &p.CategoryID, &p.Name, &p.AmountMinor,
-			&p.Frequency, &p.NextDueOn, &p.RemindDaysBefore, &p.Active)
+			&p.Frequency, &p.NextDueOn, &p.RemindDaysBefore, &p.Active, &billedIn)
 	if err != nil {
 		return Transaction{}, ErrNotFound
 	}
@@ -75,18 +134,34 @@ func (s *Store) ApplyPayment(id int64, paidOn string) (Transaction, error) {
 		paidOn = time.Now().Format(DateLayout)
 	}
 
+	// Convert before opening the database transaction (it reads rates).
+	pay := Transaction{
+		AccountID: p.AccountID, CategoryID: p.CategoryID, Kind: "payment",
+		AmountMinor: p.AmountMinor, Description: p.Name, OccurredOn: paidOn,
+	}
+	var newRate *RateInput
+	if billedIn != nil {
+		charged := p.AmountMinor
+		pay.ChargedCurrency, pay.ChargedMinor, pay.Rate, pay.RateSource = billedIn, &charged, rate, rateSource
+		if newRate, err = s.applyCharge(&pay); err != nil {
+			return Transaction{}, err
+		}
+	}
+
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return Transaction{}, err
 	}
 	defer tx.Rollback()
 
-	t, err := createTransaction(tx, Transaction{
-		AccountID: p.AccountID, CategoryID: p.CategoryID, Kind: "payment",
-		AmountMinor: p.AmountMinor, Description: p.Name, OccurredOn: paidOn,
-	})
+	t, err := createTransaction(tx, pay)
 	if err != nil {
 		return t, err
+	}
+	if newRate != nil {
+		if _, err := saveRate(tx, *newRate); err != nil {
+			return t, err
+		}
 	}
 	if _, err := tx.Exec(
 		`INSERT INTO payment_applications (scheduled_payment_id, transaction_id, due_on) VALUES (?,?,?)`,
@@ -139,6 +214,11 @@ type Reminder struct {
 	Name      string `json:"name"`
 	DueOn     string `json:"due_on"`
 	RemindOn  string `json:"remind_on"`
+	// The payment's amount in its billing currency, and in the display currency
+	// (omitted when it is the same currency or no rate path exists).
+	AmountMinor  int64          `json:"amount_minor"`
+	CurrencyCode string         `json:"currency_code"`
+	Display      *AmountDisplay `json:"display,omitempty"`
 }
 
 // GenerateReminders creates a reminder for each active payment whose reminder
@@ -159,8 +239,10 @@ func (s *Store) GenerateReminders(today time.Time) (int64, error) {
 // PendingReminders lists undismissed reminders for occurrences not yet paid.
 func (s *Store) PendingReminders() ([]Reminder, error) {
 	rows, err := s.DB.Query(`
-		SELECT r.id, r.scheduled_payment_id, p.name, r.due_on, r.remind_on
+		SELECT r.id, r.scheduled_payment_id, p.name, r.due_on, r.remind_on,
+		       p.amount_minor, COALESCE(p.currency_code, a.currency_code)
 		FROM reminders r JOIN scheduled_payments p ON p.id = r.scheduled_payment_id
+		JOIN accounts a ON a.id = p.account_id
 		WHERE r.dismissed_at IS NULL AND p.active = 1 AND r.due_on = p.next_due_on
 		  AND NOT EXISTS (SELECT 1 FROM payment_applications a
 		                  WHERE a.scheduled_payment_id = r.scheduled_payment_id AND a.due_on = r.due_on)
@@ -172,10 +254,23 @@ func (s *Store) PendingReminders() ([]Reminder, error) {
 	out := []Reminder{}
 	for rows.Next() {
 		var r Reminder
-		if err := rows.Scan(&r.ID, &r.PaymentID, &r.Name, &r.DueOn, &r.RemindOn); err != nil {
+		if err := rows.Scan(&r.ID, &r.PaymentID, &r.Name, &r.DueOn, &r.RemindOn, &r.AmountMinor, &r.CurrencyCode); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close() // single connection: free it before the converter queries rates
+	conv, err := s.newConverter()
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Display, err = conv.display(out[i].AmountMinor, out[i].CurrencyCode); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

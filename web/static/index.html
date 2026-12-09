@@ -19,6 +19,7 @@
       <button type="button" data-view="budgets">Presupuestos</button>
       <button type="button" data-view="categories">Categorías</button>
       <button type="button" data-view="colors">Colores</button>
+      <button type="button" data-view="settings">Propiedades</button>
       <button type="button" data-view="security">Seguridad</button>
     </nav>
     <div class="side-foot">
@@ -39,6 +40,9 @@
     <main>
       <!-- ===== Dashboard ===== -->
       <section id="view-dashboard" class="view" data-title="Panel">
+        <label class="toolbar"><input type="checkbox" class="convert-toggle" checked>
+          Mostrar importes convertidos a <strong class="display-cur-label">USD</strong>
+          <span class="muted">(desmárcalo para ver cada uno en su moneda original)</span></label>
         <div id="reminders-card" class="card reminders" hidden>
           <h2>Recordatorios</h2>
           <ul id="reminders"></ul>
@@ -75,6 +79,16 @@
                   <label><span id="from-label">Cuenta</span> <select name="account_id" class="account-select" required></select></label>
                   <label class="transfer-only" hidden>Cuenta destino <select name="to_account_id" class="account-select"></select></label>
                   <label>Monto <input name="amount" inputmode="decimal" placeholder="0.00" required></label>
+                  <!-- movements billed in another currency than the account's -->
+                  <div class="tx-only">
+                    <label>Moneda en que se cobra
+                      <select name="charged_currency" class="currencies-optional" id="tx-charged"></select>
+                    </label>
+                    <label id="charge-rate-label" hidden>Tipo de cambio <span id="charge-rate-pair" class="muted"></span>
+                      <input name="charge_rate" inputmode="decimal" placeholder="ej. 7.6529" autocomplete="off">
+                    </label>
+                    <p class="muted hint" id="charge-hint"></p>
+                  </div>
                   <!-- only for transfers between accounts of different currencies -->
                   <div class="rate-only" hidden>
                     <label>Tipo de cambio <span id="rate-pair" class="muted"></span>
@@ -97,6 +111,8 @@
             <!-- Cuentas -->
             <div role="tabpanel" id="panel-acc" aria-labelledby="tab-acc" class="tabpanel" hidden>
               <h2>Saldos</h2>
+              <div id="dash-total" class="total" aria-live="polite"></div>
+              <p id="dash-total-note" class="muted hint"></p>
               <ul id="dash-accounts"><li class="muted">Cargando…</li></ul>
               <p class="muted hint">Crea o gestiona cuentas en <a href="#/accounts">Cuentas y monedas</a>.</p>
             </div>
@@ -111,6 +127,10 @@
                   <label>Nombre <input name="name" required maxlength="80"></label>
                   <label>Cuenta <select name="account_id" class="account-select" required></select></label>
                   <label>Monto <input name="amount" inputmode="decimal" placeholder="0.00" required></label>
+                  <label>Moneda en que se cobra
+                    <select name="currency_code" class="currencies-optional" id="sch-currency"></select>
+                  </label>
+                  <p class="muted hint" id="sch-currency-hint"></p>
                   <label>Frecuencia
                     <select name="frequency">
                       <option value="monthly">Mensual</option>
@@ -198,6 +218,8 @@
       <!-- ===== Presupuestos ===== -->
       <section id="view-budgets" class="view" data-title="Presupuestos" hidden>
         <div class="card">
+          <label class="toolbar"><input type="checkbox" class="convert-toggle" checked>
+            Mostrar importes convertidos a <strong class="display-cur-label">USD</strong></label>
           <ul id="budgets"><li class="muted">Cargando…</li></ul>
           <details>
             <summary>Nuevo presupuesto</summary>
@@ -236,6 +258,22 @@
           <h2>Color por tipo de movimiento</h2>
           <p class="muted hint">Se usa en el calendario y en los listados. Se guarda al elegir el color.</p>
           <ul id="color-list"></ul>
+        </div>
+      </section>
+
+      <!-- ===== Propiedades ===== -->
+      <section id="view-settings" class="view" data-title="Propiedades" hidden>
+        <div class="card">
+          <h2>Moneda de los totales</h2>
+          <form id="form-settings" class="form">
+            <label>Mostrar los totales del panel en
+              <select name="display_currency" class="currencies" required></select>
+            </label>
+            <p class="muted hint">Los saldos de otras monedas se convierten con el último tipo de cambio guardado
+              (directo, inverso, o a través de una moneda intermedia). Gestiona los tipos en
+              <a href="#/accounts">Cuentas y monedas</a>.</p>
+            <button type="submit">Guardar</button>
+          </form>
         </div>
       </section>
 

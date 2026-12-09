@@ -179,6 +179,10 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
   );
   app.post("/api/transfers", async (c) => c.json(store.createTransfer(await c.req.json()), 201));
 
+  app.get("/api/settings", (c) => c.json(store.getSettings()));
+  app.put("/api/settings", async (c) => c.json(store.setSettings(await c.req.json().catch(() => ({})))));
+  app.get("/api/summary", (c) => c.json(store.summary()));
+
   // ---- exchange rates (rate_e8 is internal, never sent) ----
   const publicRate = ({ rate_e8: _omit, ...rest }: ExchangeRate) => rest;
   app.get("/api/exchange-rates", (c) => c.json(store.listRates().map(publicRate)));
@@ -257,8 +261,9 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
   app.post("/api/scheduled-payments/:id/apply", async (c) => {
     const id = Number(c.req.param("id"));
     if (!Number.isInteger(id)) return c.json({ error: "bad id" }, 400);
-    const body = (await c.req.json().catch(() => ({}))) as { paid_on?: string };
-    return c.json(store.applyPayment(id, body.paid_on), 201);
+    // rate/rate_source only matter for payments billed in another currency than the account's
+    const body = (await c.req.json().catch(() => ({}))) as { paid_on?: string; rate?: string; rate_source?: string };
+    return c.json(store.applyPayment(id, body.paid_on || undefined, body.rate, body.rate_source), 201);
   });
 
   app.get("/api/reminders", (c) => c.json(store.pendingReminders()));

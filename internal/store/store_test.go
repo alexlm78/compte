@@ -639,6 +639,249 @@ func TestCrossCurrencyTransfer(t *testing.T) {
 	}
 }
 
+func TestSettingsAndSummary(t *testing.T) {
+	s := newTestStore(t)
+	if set, err := s.GetSettings(); err != nil || set.DisplayCurrency != "USD" {
+		t.Fatalf("default setting: %+v %v", set, err)
+	}
+	if _, err := s.SetSettings(Settings{DisplayCurrency: "ZZZ"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown currency: %v", err)
+	}
+
+	usd, _ := s.CreateAccount(Account{Name: "USD", CurrencyCode: "USD", OpeningMinor: 10000})
+	gtq, _ := s.CreateAccount(Account{Name: "GTQ", CurrencyCode: "GTQ", OpeningMinor: 76529})
+	eur, _ := s.CreateAccount(Account{Name: "EUR", CurrencyCode: "EUR", OpeningMinor: 9200})
+	mxn, _ := s.CreateAccount(Account{Name: "MXN", CurrencyCode: "MXN", OpeningMinor: 5000})
+	_ = usd
+	_ = gtq
+	_ = eur
+	_ = mxn
+
+	// no rates: only USD counts; the rest are reported missing
+	sum, err := s.Summary()
+	if err != nil || sum.Currency != "USD" || sum.TotalMinor != 10000 {
+		t.Fatalf("no rates: %+v %v", sum, err)
+	}
+	if len(sum.Missing) != 3 || sum.Missing[0] != "EUR" {
+		t.Fatalf("missing: %v", sum.Missing)
+	}
+
+	// USD→GTQ (Banguat style) and USD→EUR; inverse and 2-hop paths
+	if _, err := s.SaveRate(RateInput{From: "USD", To: "GTQ", Rate: "7.6529", Source: "banguat"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveRate(RateInput{From: "USD", To: "EUR", Rate: "0.92"}); err != nil {
+		t.Fatal(err)
+	}
+	sum, _ = s.Summary()
+	if sum.TotalMinor != 10000+10000+10000 { // USD + 765.29 GTQ + 92.00 EUR
+		t.Fatalf("usd view total: %+v", sum)
+	}
+	if len(sum.Missing) != 1 || sum.Missing[0] != "MXN" {
+		t.Fatalf("missing after rates: %v", sum.Missing)
+	}
+
+	// display in GTQ: USD direct inverse of stored, EUR via USD (two hops)
+	if set, err := s.SetSettings(Settings{DisplayCurrency: " gtq "}); err != nil || set.DisplayCurrency != "GTQ" {
+		t.Fatalf("set: %+v %v", set, err)
+	}
+	sum, _ = s.Summary()
+	var eurRow SummaryAccount
+	for _, a := range sum.Accounts {
+		if a.CurrencyCode == "EUR" {
+			eurRow = a
+		}
+	}
+	if eurRow.Via != "USD" || eurRow.ConvertedMinor == nil || *eurRow.ConvertedMinor != 76529 {
+		t.Fatalf("eur via usd: %+v", eurRow)
+	}
+	if sum.TotalMinor != 76529*3 {
+		t.Fatalf("gtq view total: %d", sum.TotalMinor)
+	}
+
+	// the display currency can't be deleted until another is chosen
+	if err := s.DeleteCurrency("GTQ"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("delete display currency: %v", err)
+	}
+}
+
+func TestDisplayConversionOfBudgetsPaymentsAndCalendar(t *testing.T) {
+	s := newTestStore(t) // display currency USD
+	gtq, _ := s.CreateAccount(Account{Name: "GTQ", CurrencyCode: "GTQ", OpeningMinor: 1000000})
+	usd, _ := s.CreateAccount(Account{Name: "USD", CurrencyCode: "USD"})
+	if _, err := s.SaveRate(RateInput{From: "USD", To: "GTQ", Rate: "7.6529", Source: "banguat"}); err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := s.CreateBudget(Budget{Name: "Food", CurrencyCode: "GTQ", LimitMinor: 765290, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	usdBudget, _ := s.CreateBudget(Budget{Name: "Same", CurrencyCode: "USD", LimitMinor: 100, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31"})
+	if _, err := s.CreateTransaction(Transaction{AccountID: gtq.ID, Kind: "expense", AmountMinor: 153058, BudgetID: &b.ID, OccurredOn: "2026-12-05"}); err != nil {
+		t.Fatal(err)
+	}
+	statuses, _ := s.BudgetStatuses()
+	for _, st := range statuses {
+		switch st.ID {
+		case b.ID:
+			d := st.Display
+			if d == nil || d.Currency != "USD" || d.LimitMinor != 100000 || d.SpentMinor != 20000 || d.RemainingMinor != 80000 {
+				t.Fatalf("budget display: %+v", d)
+			}
+		case usdBudget.ID:
+			if st.Display != nil {
+				t.Fatalf("budget already in display currency must have no display: %+v", st.Display)
+			}
+		}
+	}
+
+	p, err := s.CreateScheduledPayment(ScheduledPayment{Name: "Internet", AccountID: gtq.ID, AmountMinor: 76529, NextDueOn: "2026-12-20"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _ := s.ListScheduledPayments()
+	if len(list) != 1 || list[0].CurrencyCode != "GTQ" || list[0].AccountCurrency != "GTQ" ||
+		list[0].Display == nil || list[0].Display.Minor != 10000 {
+		t.Fatalf("scheduled display: %+v", list)
+	}
+	ev, err := s.Calendar("2026-12-01", "2026-12-31", time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSched, foundDone := false, false
+	for _, e := range ev {
+		if e.PaymentID != nil && *e.PaymentID == p.ID && e.Display != nil && e.Display.Minor == 10000 {
+			foundSched = true
+		}
+		if e.TxID != nil && e.Display != nil && e.Display.Minor == 20000 {
+			foundDone = true
+		}
+	}
+	if !foundSched || !foundDone {
+		t.Fatalf("calendar display: sched=%v done=%v %+v", foundSched, foundDone, ev)
+	}
+	_ = usd
+
+	// no rate path: no display, no error
+	if _, err := s.CreateAccount(Account{Name: "MXN", CurrencyCode: "MXN"}); err != nil {
+		t.Fatal(err)
+	}
+	mxn, _ := s.ListAccounts()
+	var mxnID int64
+	for _, a := range mxn {
+		if a.CurrencyCode == "MXN" {
+			mxnID = a.ID
+		}
+	}
+	if _, err := s.CreateScheduledPayment(ScheduledPayment{Name: "Peso", AccountID: mxnID, AmountMinor: 500, NextDueOn: "2026-12-21"}); err != nil {
+		t.Fatal(err)
+	}
+	list, _ = s.ListScheduledPayments()
+	for _, l := range list {
+		if l.Name == "Peso" && l.Display != nil {
+			t.Fatalf("no rate path must give no display: %+v", l.Display)
+		}
+	}
+}
+
+func TestChargeCurrencyOnTransactionsAndScheduled(t *testing.T) {
+	s := newTestStore(t)
+	gtq, _ := s.CreateAccount(Account{Name: "GTQ", CurrencyCode: "GTQ", OpeningMinor: 1000000})
+	usd := "USD"
+
+	// no rate yet: refuse
+	if _, err := s.CreateTransaction(Transaction{AccountID: gtq.ID, Kind: "expense", ChargedCurrency: &usd, ChargedMinor: i64(1000)}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("no rate: %v", err)
+	}
+	if _, err := s.CreateTransaction(Transaction{AccountID: gtq.ID, Kind: "expense", ChargedCurrency: &usd}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("missing charged_minor: %v", err)
+	}
+	if n, _ := s.ListRates(); len(n) != 0 {
+		t.Fatalf("failed creates must not save rates: %v", n)
+	}
+
+	// typed rate: charged 10.00 USD at 7.6529 -> 76.53 GTQ (rounded half up); rate remembered
+	tx, err := s.CreateTransaction(Transaction{AccountID: gtq.ID, Kind: "expense", ChargedCurrency: &usd, ChargedMinor: i64(1000),
+		Rate: "7.6529", RateSource: "banguat", OccurredOn: "2026-12-09"})
+	if err != nil || tx.AmountMinor != 7653 || tx.ChargedMinor == nil || *tx.ChargedMinor != 1000 || tx.Rate != "7.6529" {
+		t.Fatalf("charged tx: %+v %v", tx, err)
+	}
+	if got := balanceOf(t, s, gtq.ID); got != 1000000-7653 {
+		t.Fatalf("balance %d", got)
+	}
+	if r, _ := s.ListRates(); len(r) != 1 || r[0].Source != "banguat" {
+		t.Fatalf("rate saved: %+v", r)
+	}
+	listed, _ := s.ListTransactions(gtq.ID, 10)
+	if listed[0].ChargedCurrency == nil || *listed[0].ChargedCurrency != "USD" || *listed[0].ChargedMinor != 1000 {
+		t.Fatalf("listed charge: %+v", listed[0])
+	}
+
+	// stored rate used when none given; billed in the account's own currency = plain movement
+	tx2, err := s.CreateTransaction(Transaction{AccountID: gtq.ID, Kind: "expense", ChargedCurrency: &usd, ChargedMinor: i64(100)})
+	if err != nil || tx2.AmountMinor != 765 {
+		t.Fatalf("stored rate: %+v %v", tx2, err)
+	}
+	g := "GTQ"
+	tx3, err := s.CreateTransaction(Transaction{AccountID: gtq.ID, Kind: "expense", ChargedCurrency: &g, ChargedMinor: i64(500)})
+	if err != nil || tx3.AmountMinor != 500 || tx3.ChargedCurrency != nil {
+		t.Fatalf("same currency: %+v %v", tx3, err)
+	}
+
+	// editing: unchanged amount keeps the billed info; a changed amount drops it
+	kept, err := s.UpdateTransaction(tx.ID, Transaction{AccountID: gtq.ID, Kind: "expense", AmountMinor: tx.AmountMinor, Description: "x", OccurredOn: "2026-12-09"})
+	if err != nil || kept.ChargedCurrency == nil || *kept.ChargedMinor != 1000 {
+		t.Fatalf("keep: %+v %v", kept, err)
+	}
+	re, err := s.UpdateTransaction(tx.ID, Transaction{AccountID: gtq.ID, Kind: "expense", ChargedCurrency: &usd, ChargedMinor: i64(2000), Rate: "7.7"})
+	if err != nil || re.AmountMinor != 15400 || *re.ChargedMinor != 2000 {
+		t.Fatalf("recompute: %+v %v", re, err)
+	}
+	dropped, err := s.UpdateTransaction(tx.ID, Transaction{AccountID: gtq.ID, Kind: "expense", AmountMinor: 9999, OccurredOn: "2026-12-09"})
+	if err != nil || dropped.ChargedCurrency != nil {
+		t.Fatalf("drop: %+v %v", dropped, err)
+	}
+
+	// scheduled payment billed in USD from the GTQ account
+	p, err := s.CreateScheduledPayment(ScheduledPayment{Name: "SaaS", AccountID: gtq.ID, AmountMinor: 2000, CurrencyCode: " usd ", NextDueOn: "2026-12-20", Frequency: "monthly"})
+	if err != nil || p.CurrencyCode != "USD" || p.AccountCurrency != "GTQ" {
+		t.Fatalf("scheduled: %+v %v", p, err)
+	}
+	if _, err := s.CreateScheduledPayment(ScheduledPayment{Name: "Bad", AccountID: gtq.ID, AmountMinor: 1, CurrencyCode: "ZZZ", NextDueOn: "2026-12-20"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown billing currency: %v", err)
+	}
+	same, _ := s.CreateScheduledPayment(ScheduledPayment{Name: "Plain", AccountID: gtq.ID, AmountMinor: 100, CurrencyCode: "GTQ", NextDueOn: "2026-12-21"})
+	if same.CurrencyCode != "GTQ" {
+		t.Fatalf("same-currency scheduled: %+v", same)
+	}
+	before := balanceOf(t, s, gtq.ID)
+	applied, err := s.ApplyPaymentWithRate(p.ID, "2026-12-20", "7.8", "manual")
+	if err != nil || applied.AmountMinor != 15600 || *applied.ChargedMinor != 2000 || applied.Rate != "7.80" {
+		t.Fatalf("apply: %+v %v", applied, err)
+	}
+	if got := balanceOf(t, s, gtq.ID); got != before-15600 {
+		t.Fatalf("balance after apply: %d want %d", got, before-15600)
+	}
+	// next occurrence uses the (now newest) stored rate when none is typed
+	again, err := s.ApplyPaymentWithRate(p.ID, "2027-01-20", "", "")
+	if err != nil || again.AmountMinor != 15600 {
+		t.Fatalf("second apply: %+v %v", again, err)
+	}
+
+	// the currency can't be deleted or re-scaled while payments/movements are billed in it
+	if err := s.DeleteCurrency("USD"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("delete billed currency: %v", err)
+	}
+	two, zero := 2, 0
+	_ = two
+	if _, err := s.UpdateCurrency("USD", CurrencyInput{Name: "US Dollar", MinorUnit: &zero}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("rescale billed currency: %v", err)
+	}
+}
+
+func i64(v int64) *int64 { return &v }
+
 func TestResetPassword(t *testing.T) {
 	s := newTestStore(t)
 	u, err := s.UserByEmail("alejandro@kreaker.dev")

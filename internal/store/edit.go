@@ -94,10 +94,11 @@ func (s *Store) getTransaction(id int64) (Transaction, error) {
 	var t Transaction
 	err := s.DB.QueryRow(`
 		SELECT id, account_id, category_id, budget_id, kind, amount_minor, description, occurred_on,
-		       transfer_group, CASE WHEN transfer_group IS NOT NULL THEN 'transfer' ELSE kind END
+		       transfer_group, CASE WHEN transfer_group IS NOT NULL THEN 'transfer' ELSE kind END,
+		       charged_currency, charged_minor
 		FROM transactions WHERE id = ?`, id).
 		Scan(&t.ID, &t.AccountID, &t.CategoryID, &t.BudgetID, &t.Kind, &t.AmountMinor,
-			&t.Description, &t.OccurredOn, &t.TransferGroup, &t.Type)
+			&t.Description, &t.OccurredOn, &t.TransferGroup, &t.Type, &t.ChargedCurrency, &t.ChargedMinor)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
@@ -111,7 +112,9 @@ func (s *Store) UpdateTransaction(id int64, in Transaction) (Transaction, error)
 	if err != nil {
 		return in, err
 	}
-	if in.AmountMinor <= 0 {
+	// With a billed currency the account-currency amount is computed from charged_minor.
+	billed := cur.TransferGroup == nil && wantsCharge(in)
+	if in.AmountMinor <= 0 && !billed {
 		return in, fmt.Errorf("%w: amount_minor must be > 0", ErrInvalid)
 	}
 	if in.OccurredOn == "" {
@@ -162,10 +165,37 @@ func (s *Store) UpdateTransaction(id int64, in Transaction) (Transaction, error)
 	if err := s.checkBudgetCurrency(in.AccountID, in.BudgetID); err != nil {
 		return in, err
 	}
-	if _, err := s.DB.Exec(`UPDATE transactions SET account_id=?, category_id=?, budget_id=?, kind=?,
-		amount_minor=?, description=?, occurred_on=? WHERE id=?`,
-		in.AccountID, in.CategoryID, in.BudgetID, in.Kind, in.AmountMinor, in.Description, in.OccurredOn, id); err != nil {
+	// Billed currency: recompute when asked for. Otherwise the original billed amount is
+	// kept only while it is still true (same account and same account-currency amount).
+	var newRate *RateInput
+	switch {
+	case billed:
+		if newRate, err = s.applyCharge(&in); err != nil {
+			return in, err
+		}
+	case cur.ChargedCurrency != nil && in.AmountMinor == cur.AmountMinor && in.AccountID == cur.AccountID:
+		in.ChargedCurrency, in.ChargedMinor = cur.ChargedCurrency, cur.ChargedMinor
+	default:
+		in.ChargedCurrency, in.ChargedMinor = nil, nil
+	}
+	dbtx, err := s.DB.Begin()
+	if err != nil {
+		return in, err
+	}
+	defer dbtx.Rollback()
+	if _, err := dbtx.Exec(`UPDATE transactions SET account_id=?, category_id=?, budget_id=?, kind=?,
+		amount_minor=?, description=?, occurred_on=?, charged_currency=?, charged_minor=? WHERE id=?`,
+		in.AccountID, in.CategoryID, in.BudgetID, in.Kind, in.AmountMinor, in.Description, in.OccurredOn,
+		in.ChargedCurrency, in.ChargedMinor, id); err != nil {
 		return in, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if newRate != nil {
+		if _, err := saveRate(dbtx, *newRate); err != nil {
+			return in, err
+		}
+	}
+	if err := dbtx.Commit(); err != nil {
+		return in, err
 	}
 	return s.getTransaction(id)
 }
@@ -249,9 +279,13 @@ func (s *Store) UpdateScheduledPayment(id int64, p ScheduledPayment) (ScheduledP
 	if err := validateScheduled(&p); err != nil {
 		return p, err
 	}
+	stored, accCur, err := s.chargeCurrencyFor(p.AccountID, p.CurrencyCode)
+	if err != nil {
+		return p, err
+	}
 	res, err := s.DB.Exec(`UPDATE scheduled_payments SET account_id=?, category_id=?, name=?, amount_minor=?,
-		frequency=?, next_due_on=?, remind_days_before=? WHERE id=? AND active=1`,
-		p.AccountID, p.CategoryID, p.Name, p.AmountMinor, p.Frequency, p.NextDueOn, p.RemindDaysBefore, id)
+		frequency=?, next_due_on=?, remind_days_before=?, currency_code=? WHERE id=? AND active=1`,
+		p.AccountID, p.CategoryID, p.Name, p.AmountMinor, p.Frequency, p.NextDueOn, p.RemindDaysBefore, stored, id)
 	if err != nil {
 		return p, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
@@ -259,6 +293,10 @@ func (s *Store) UpdateScheduledPayment(id int64, p ScheduledPayment) (ScheduledP
 		return p, ErrNotFound
 	}
 	p.ID, p.Active = id, true
+	p.AccountCurrency, p.CurrencyCode = accCur, accCur
+	if stored != nil {
+		p.CurrencyCode = *stored
+	}
 	return p, nil
 }
 

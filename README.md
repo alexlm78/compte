@@ -55,9 +55,39 @@ Every rate used (typed or from Banguat) is kept in a history; if the field is le
 rate for the pair is used, or its inverse for the reverse direction. Editing one leg of a cross-currency
 transfer changes only that leg's amount (the legs hold different currencies).
 
+### Totals in one currency
+
+The Panel's *Cuentas* tab shows the total balance converted to the **display currency**, chosen under
+*Propiedades* (`app_settings.display_currency`, default USD). Each account is converted with the newest
+stored rate for its pair (or the inverse); if there is no direct pair, one intermediate currency is tried
+(e.g. EUR → USD → GTQ; USD is the preferred pivot). Accounts whose currency has no rate path are left out of
+the total and reported (`missing`) instead of guessed. The display currency can't be deleted while selected.
+Converted figures are for display only: nothing is stored, and each hop rounds half up to the currency's decimals.
+
+Budgets, scheduled payments, reminders and the calendar's day list are converted the same way: the API adds a
+`display` object (`{currency, minor, via?}`; for budgets limit/spent/remaining) next to the original amount. It is
+absent when the item is already in the display currency or no rate path exists. A checkbox on the Panel and on
+Presupuestos (*Mostrar importes convertidos a XXX*, remembered in the browser) switches every list between the
+converted amount (original in parentheses) and the **currency each item was created in**.
+
+### Billing currency (what a payment is charged in)
+
+Accounts and budgets already have their own currency. A **scheduled payment** or a **movement** can also be billed
+in a different one (e.g. a USD subscription paid from a GTQ account):
+
+- Scheduled payment: `currency_code` is the currency `amount_minor` is expressed in (empty = the account's).
+  `POST /api/scheduled-payments/{id}/apply` accepts an optional `{rate, rate_source}`; without it the newest stored
+  rate is used, and if there is none the API answers 400 `no exchange rate for X → Y; provide rate` (the UI asks).
+- Movement: send `charged_currency` + `charged_minor` (and optionally `rate`/`rate_source`) instead of `amount_minor`.
+- The account balance always moves in the **account's own currency**: the converted amount is stored in
+  `amount_minor`, and the original is kept in `charged_currency`/`charged_minor` (shown as "cobrado …").
+  A typed or Banguat rate is saved in the rate history, like in transfers.
+- Editing a movement keeps the billed info only while the amount is unchanged; change the amount (or pick a billing
+  currency again) and it is recomputed or dropped. A currency can't be deleted or re-scaled while anything is billed in it.
+
 ## UI
 
-Dashboard layout: sidebar menu (Panel, Cuentas y monedas, Presupuestos, Categorías, Colores, Seguridad).
+Dashboard layout: sidebar menu (Panel, Cuentas y monedas, Presupuestos, Categorías, Colores, Propiedades, Seguridad).
 The Panel has a month calendar on the left (dots per day, colored by movement type; filled = done,
 hollow = scheduled, dashed = overdue; click a day to filter) and tabs on the right: Pagos, Cuentas, Programar.
 Colors per type are editable under Colores. Plain ES modules, no build step (`web/static/`).
@@ -102,7 +132,7 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 | GET/POST | `/api/accounts` | balance = opening + income − expenses/payments; `?all=1` includes archived |
 | PUT | `/api/accounts/{id}` | edit; `archived: true/false` archives/restores; currency locked once it has history |
 | DELETE | `/api/accounts/{id}` | 409 if it has movements or scheduled payments (archive instead) |
-| GET/POST | `/api/transactions` | `?account_id=&from=&to=&limit=`; each row has `type` (payment/expense/income/transfer) |
+| GET/POST | `/api/transactions` | `?account_id=&from=&to=&limit=`; each row has `type` (payment/expense/income/transfer). POST may bill in another currency: `charged_currency`, `charged_minor`, optional `rate`/`rate_source` |
 | PUT | `/api/transactions/{id}` | edit; transfer legs update as a pair (only amount/date/description) |
 | DELETE | `/api/transactions/{id}` | transfer: both legs; applied payment: schedule rewinds to that due date |
 | POST | `/api/transfers` | `{from_account_id, to_account_id, amount_minor}`; creates two linked legs. Different currencies: optional `rate` (+ `rate_source` `manual`/`banguat`), else the latest stored rate; answers `rate`, `to_amount_minor` |
@@ -110,22 +140,26 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 | DELETE | `/api/exchange-rates/{id}` | |
 | GET | `/api/exchange-rates/banguat` | today's official USD→GTQ rate, not saved (502 if the service fails) |
 | POST | `/api/exchange-rates/banguat` | fetch today's official rate and save it (`source: banguat`) |
+| GET/PUT | `/api/settings` | app properties; `{display_currency}` (must be an existing currency) |
+| GET | `/api/summary` | active accounts converted to the display currency: `total_minor`, per-account `converted_minor` (null = no rate) and `via`, `missing` currencies |
 | GET | `/api/calendar` | `?from=&to=` (max 70 days): done movements + scheduled occurrences (recurring projected; `done`/`scheduled`/`overdue`) |
 | GET | `/api/colors` | color per movement type |
 | PUT | `/api/colors/{kind}` | `{color: "#RRGGBB"}` |
 | GET/POST | `/api/categories` | unique name (case-insensitive) |
 | PUT | `/api/categories/{id}` | rename; 404 if missing, 400 if name taken |
 | DELETE | `/api/categories/{id}` | 400 if still referenced |
-| GET/POST | `/api/budgets` | GET returns spent/remaining/over per period |
+| GET/POST | `/api/budgets` | GET returns spent/remaining/over per period, plus `display` (same figures in the display currency) |
 | PUT | `/api/budgets/{id}` | full replace; currency locked while transactions are linked |
 | DELETE | `/api/budgets/{id}` | unlinks its transactions, keeps them |
-| GET/POST | `/api/scheduled-payments` | |
+| GET/POST | `/api/scheduled-payments` | optional `currency_code` = billing currency (default: the account's); rows carry `account_currency` and `display` |
 | PUT | `/api/scheduled-payments/{id}` | edit; `remind_days_before` 1–60 (0/omitted = 3) |
 | DELETE | `/api/scheduled-payments/{id}` | hard delete if no payment history, otherwise deactivated |
-| POST | `/api/scheduled-payments/{id}/apply` | pay the next occurrence, advance schedule |
+| POST | `/api/scheduled-payments/{id}/apply` | pay the next occurrence, advance schedule; `{rate, rate_source}` optional (payments billed in another currency) |
 | GET | `/api/reminders` | pending reminders |
 
 ## Roadmap
 
 Done: budgets/categories CRUD, currency management, auth, edit/delete, UI forms, currency conversion
-(manual or Banguat). Ideas: dashboard totals converted to one currency, rates for more official sources.
+(manual or Banguat), converted dashboard totals with a configurable display currency.
+Also done: converted budgets/upcoming payments with an original-currency toggle, and a billing currency for payments
+and movements. Ideas: rates for more official sources, converted monthly income/expense totals.
