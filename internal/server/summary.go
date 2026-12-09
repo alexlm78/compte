@@ -20,6 +20,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	respond(w, v, err, http.StatusOK)
 }
 
+func (s *Server) periodTotals(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	v, err := s.store.PeriodTotals(q.Get("from"), q.Get("to"))
+	respond(w, v, err, http.StatusOK)
+}
+
 func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	v, err := s.store.Summary()
 	respond(w, v, err, http.StatusOK)

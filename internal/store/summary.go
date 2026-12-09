@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/alexlm78/compte/internal/money"
 )
@@ -184,5 +185,83 @@ func (s *Store) Summary() (Summary, error) {
 		out.Missing = append(out.Missing, c)
 	}
 	sort.Strings(out.Missing)
+	return out, nil
+}
+
+// ---------- period income/expense totals ----------
+
+// CurrencyFlow is the income and expense of one account currency in a period.
+type CurrencyFlow struct {
+	CurrencyCode string `json:"currency_code"`
+	IncomeMinor  int64  `json:"income_minor"`
+	ExpenseMinor int64  `json:"expense_minor"` // expenses and payments
+}
+
+// PeriodTotals: income and expenses in [from, to] converted to the display currency.
+// Transfers between accounts are not income or expense and are left out. Each currency
+// is summed first and converted once, so rounding happens once per currency.
+// Currencies with no rate path are left out of the totals and listed in Missing.
+type PeriodTotals struct {
+	From         string         `json:"from"`
+	To           string         `json:"to"`
+	Currency     string         `json:"currency"`
+	IncomeMinor  int64          `json:"income_minor"`
+	ExpenseMinor int64          `json:"expense_minor"`
+	NetMinor     int64          `json:"net_minor"`
+	ByCurrency   []CurrencyFlow `json:"by_currency"`
+	Missing      []string       `json:"missing"`
+}
+
+func (s *Store) PeriodTotals(from, to string) (PeriodTotals, error) {
+	f, err1 := time.Parse(DateLayout, from)
+	t, err2 := time.Parse(DateLayout, to)
+	if err1 != nil || err2 != nil || t.Before(f) {
+		return PeriodTotals{}, fmt.Errorf("%w: from/to must be YYYY-MM-DD with from <= to", ErrInvalid)
+	}
+	rows, err := s.DB.Query(`
+		SELECT a.currency_code,
+		       COALESCE(SUM(CASE WHEN t.kind = 'income' THEN t.amount_minor END), 0),
+		       COALESCE(SUM(CASE WHEN t.kind <> 'income' THEN t.amount_minor END), 0)
+		FROM transactions t JOIN accounts a ON a.id = t.account_id
+		WHERE t.occurred_on BETWEEN ? AND ? AND t.transfer_group IS NULL
+		GROUP BY a.currency_code ORDER BY a.currency_code`, from, to)
+	if err != nil {
+		return PeriodTotals{}, err
+	}
+	flows := []CurrencyFlow{}
+	for rows.Next() {
+		var fl CurrencyFlow
+		if err := rows.Scan(&fl.CurrencyCode, &fl.IncomeMinor, &fl.ExpenseMinor); err != nil {
+			rows.Close()
+			return PeriodTotals{}, err
+		}
+		flows = append(flows, fl)
+	}
+	rows.Close() // single connection: free it before the converter queries
+	if err := rows.Err(); err != nil {
+		return PeriodTotals{}, err
+	}
+	conv, err := s.newConverter()
+	if err != nil {
+		return PeriodTotals{}, err
+	}
+	out := PeriodTotals{From: from, To: to, Currency: conv.target, ByCurrency: flows, Missing: []string{}}
+	for _, fl := range flows {
+		inc, _, ok1, err := conv.toDisplay(fl.IncomeMinor, fl.CurrencyCode)
+		if err != nil {
+			return out, err
+		}
+		exp, _, ok2, err := conv.toDisplay(fl.ExpenseMinor, fl.CurrencyCode)
+		if err != nil {
+			return out, err
+		}
+		if !ok1 || !ok2 {
+			out.Missing = append(out.Missing, fl.CurrencyCode)
+			continue
+		}
+		out.IncomeMinor += inc
+		out.ExpenseMinor += exp
+	}
+	out.NetMinor = out.IncomeMinor - out.ExpenseMinor
 	return out, nil
 }

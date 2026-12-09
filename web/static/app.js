@@ -383,10 +383,36 @@ const calendar = new Calendar($("calendar"), {
   onMonth: () => loadCalendar().catch((e) => toast(e.message, true)),
 });
 
+// Income and expenses of the month shown in the calendar: converted, or per original currency.
+async function loadTotals() {
+  const { from, to } = calendar.range;
+  const t = await api("GET", `/api/totals?from=${from}&to=${to}`);
+  const row = (label, cur, inc, exp) =>
+    li(`<span class="lead">${label}</span>`,
+       `<span class="amount">${fmt(inc, cur)}</span> <span class="muted">/</span> <span class="amount neg">${fmt(exp, cur)}</span>`);
+  const flows = t.by_currency.filter((f) => f.income_minor || f.expense_minor);
+  const converted = state.showConverted;
+  let html = "";
+  if (!flows.length) {
+    html = `<li class="muted">Sin movimientos este mes.</li>`;
+  } else if (converted) {
+    html = li(`<span class="lead">Ingresos</span>`, `<span class="amount">${fmt(t.income_minor, t.currency)}</span>`) +
+      li(`<span class="lead">Gastos</span>`, `<span class="amount neg">${fmt(t.expense_minor, t.currency)}</span>`) +
+      li(`<span class="lead">Balance</span>`, `<span class="amount ${t.net_minor < 0 ? "neg" : ""}">${fmt(t.net_minor, t.currency)}</span>`);
+  } else {
+    html = flows.map((f) => row(esc(f.currency_code) + ` <span class="muted">ingresos / gastos</span>`, f.currency_code, f.income_minor, f.expense_minor)).join("");
+  }
+  $("dash-month").innerHTML = html;
+  $("dash-month-note").textContent = converted && t.missing.length
+    ? `No incluye ${t.missing.join(", ")}: falta un tipo de cambio hacia ${t.currency}.`
+    : "";
+}
+
 async function loadCalendar() {
   const { from, to } = calendar.range;
   state.events = await api("GET", `/api/calendar?from=${from}&to=${to}`);
   calendar.setEvents(state.events);
+  await loadTotals();
   if (state.selectedDate) await loadPayments(); // the day list depends on the loaded events
 }
 

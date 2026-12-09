@@ -70,6 +70,15 @@ absent when the item is already in the display currency or no rate path exists. 
 Presupuestos (*Mostrar importes convertidos a XXX*, remembered in the browser) switches every list between the
 converted amount (original in parentheses) and the **currency each item was created in**.
 
+### Monthly income and expenses
+
+`GET /api/totals?from=&to=` sums income and expenses (payments count as expenses) in a date range, converted to the
+display currency: `{currency, income_minor, expense_minor, net_minor, by_currency[], missing[]}`. Transfers between
+accounts are not income or expense and are left out. Each currency is summed first and converted once (one rounding
+per currency); currencies with no rate path are left out of the totals and listed in `missing`. `by_currency` holds
+the same figures in each account currency. The Panel's *Cuentas* tab shows it for the month selected in the calendar:
+converted when the checkbox is on, per original currency when off.
+
 ### Billing currency (what a payment is charged in)
 
 Accounts and budgets already have their own currency. A **scheduled payment** or a **movement** can also be billed
@@ -142,6 +151,7 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 | POST | `/api/exchange-rates/banguat` | fetch today's official rate and save it (`source: banguat`) |
 | GET/PUT | `/api/settings` | app properties; `{display_currency}` (must be an existing currency) |
 | GET | `/api/summary` | active accounts converted to the display currency: `total_minor`, per-account `converted_minor` (null = no rate) and `via`, `missing` currencies |
+| GET | `/api/totals` | `?from=&to=`: income/expense/net converted to the display currency (transfers excluded), plus `by_currency` and `missing` |
 | GET | `/api/calendar` | `?from=&to=` (max 70 days): done movements + scheduled occurrences (recurring projected; `done`/`scheduled`/`overdue`) |
 | GET | `/api/colors` | color per movement type |
 | PUT | `/api/colors/{kind}` | `{color: "#RRGGBB"}` |
@@ -162,4 +172,4 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 Done: budgets/categories CRUD, currency management, auth, edit/delete, UI forms, currency conversion
 (manual or Banguat), converted dashboard totals with a configurable display currency.
 Also done: converted budgets/upcoming payments with an original-currency toggle, and a billing currency for payments
-and movements. Ideas: rates for more official sources, converted monthly income/expense totals.
+and movements. Monthly income/expense totals are converted too. Ideas: rates for more official sources.

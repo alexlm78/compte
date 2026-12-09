@@ -182,6 +182,7 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
   app.get("/api/settings", (c) => c.json(store.getSettings()));
   app.put("/api/settings", async (c) => c.json(store.setSettings(await c.req.json().catch(() => ({})))));
   app.get("/api/summary", (c) => c.json(store.summary()));
+  app.get("/api/totals", (c) => c.json(store.periodTotals(c.req.query("from") ?? "", c.req.query("to") ?? "")));
 
   // ---- exchange rates (rate_e8 is internal, never sent) ----
   const publicRate = ({ rate_e8: _omit, ...rest }: ExchangeRate) => rest;

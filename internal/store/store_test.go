@@ -639,6 +639,47 @@ func TestCrossCurrencyTransfer(t *testing.T) {
 	}
 }
 
+func TestPeriodTotals(t *testing.T) {
+	s := newTestStore(t)
+	usd, _ := s.CreateAccount(Account{Name: "USD", CurrencyCode: "USD", OpeningMinor: 100000})
+	gtq, _ := s.CreateAccount(Account{Name: "GTQ", CurrencyCode: "GTQ", OpeningMinor: 100000})
+	mxn, _ := s.CreateAccount(Account{Name: "MXN", CurrencyCode: "MXN", OpeningMinor: 100000})
+	mk := func(acc int64, kind string, minor int64, date string) {
+		t.Helper()
+		if _, err := s.CreateTransaction(Transaction{AccountID: acc, Kind: kind, AmountMinor: minor, OccurredOn: date}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk(usd.ID, "income", 50000, "2026-05-02")
+	mk(usd.ID, "expense", 10000, "2026-05-10")
+	mk(gtq.ID, "payment", 76529, "2026-05-11")
+	mk(gtq.ID, "income", 153058, "2026-05-12")
+	mk(usd.ID, "expense", 99999, "2026-06-01") // other month
+	mk(mxn.ID, "expense", 4000, "2026-05-20")  // no rate path
+	if _, err := s.SaveRate(RateInput{From: "USD", To: "GTQ", Rate: "7.6529"}); err != nil {
+		t.Fatal(err)
+	}
+	// transfers are neither income nor expense
+	if _, err := s.CreateTransfer(Transfer{FromAccountID: usd.ID, ToAccountID: gtq.ID, AmountMinor: 1000, OccurredOn: "2026-05-15"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.PeriodTotals("2026-05-01", "2026-05-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// income 500.00 USD + 153058 GTQ (=200.00 USD); expense 100.00 USD + 76529 GTQ (=100.00 USD)
+	if got.Currency != "USD" || got.IncomeMinor != 70000 || got.ExpenseMinor != 20000 || got.NetMinor != 50000 {
+		t.Fatalf("totals: %+v", got)
+	}
+	if len(got.Missing) != 1 || got.Missing[0] != "MXN" || len(got.ByCurrency) != 3 {
+		t.Fatalf("missing/by currency: %+v", got)
+	}
+	if _, err := s.PeriodTotals("2026-05-31", "2026-05-01"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad range: %v", err)
+	}
+}
+
 func TestSettingsAndSummary(t *testing.T) {
 	s := newTestStore(t)
 	if set, err := s.GetSettings(); err != nil || set.DisplayCurrency != "USD" {

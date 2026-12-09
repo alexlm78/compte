@@ -63,6 +63,32 @@ test("banguat client sends SOAP request and handles HTTP errors", async () => {
   await assert.rejects(banguatClient("https://example.test/ws", down).today());
 });
 
+test("period totals convert income and expenses, skip transfers", () => {
+  const s = newStore();
+  const usd = s.createAccount({ name: "USD", currency_code: "USD", opening_minor: 100000 });
+  const gtq = s.createAccount({ name: "GTQ", currency_code: "GTQ", opening_minor: 100000 });
+  const mxn = s.createAccount({ name: "MXN", currency_code: "MXN", opening_minor: 100000 });
+  const mk = (account_id: number, kind: "income" | "expense" | "payment", amount_minor: number, occurred_on: string) =>
+    s.createTransaction({ account_id, kind, amount_minor, occurred_on });
+  mk(usd.id, "income", 50000, "2026-05-02");
+  mk(usd.id, "expense", 10000, "2026-05-10");
+  mk(gtq.id, "payment", 76529, "2026-05-11");
+  mk(gtq.id, "income", 153058, "2026-05-12");
+  mk(usd.id, "expense", 99999, "2026-06-01");
+  mk(mxn.id, "expense", 4000, "2026-05-20");
+  s.saveRate({ from: "USD", to: "GTQ", rate: "7.6529" });
+  s.createTransfer({ from_account_id: usd.id, to_account_id: gtq.id, amount_minor: 1000, occurred_on: "2026-05-15" });
+
+  const t = s.periodTotals("2026-05-01", "2026-05-31");
+  assert.equal(t.currency, "USD");
+  assert.equal(t.income_minor, 70000);
+  assert.equal(t.expense_minor, 20000);
+  assert.equal(t.net_minor, 50000);
+  assert.deepEqual(t.missing, ["MXN"]);
+  assert.equal(t.by_currency.length, 3);
+  assert.throws(() => s.periodTotals("2026-05-31", "2026-05-01"), InvalidError);
+});
+
 test("settings and converted summary", () => {
   const s = newStore();
   assert.equal(s.getSettings().display_currency, "USD");

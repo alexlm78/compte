@@ -197,6 +197,23 @@ export interface Summary {
   missing: string[]; // currencies with no rate path; their accounts are left out of the total
 }
 
+export interface CurrencyFlow {
+  currency_code: string;
+  income_minor: number;
+  expense_minor: number; // expenses and payments
+}
+
+export interface PeriodTotals {
+  from: string;
+  to: string;
+  currency: string;
+  income_minor: number;
+  expense_minor: number;
+  net_minor: number;
+  by_currency: CurrencyFlow[];
+  missing: string[];
+}
+
 /** Currency plus how much of the app uses it. */
 export interface CurrencyRow {
   code: string;
@@ -958,6 +975,43 @@ export class Store {
     const r = this.db.prepare("UPDATE kind_colors SET color = ? WHERE kind = ?").run(color, kind);
     if (r.changes === 0) throw new NotFoundError("not found");
     return { kind: kind as DisplayType, color };
+  }
+
+  // ---- period totals ----
+  /**
+   * Income and expenses in [from, to] converted to the display currency. Transfers are
+   * left out. Each currency is summed first and converted once; currencies with no rate
+   * path are left out and listed in `missing`.
+   */
+  periodTotals(from: string, to: string): PeriodTotals {
+    const re = /^\d{4}-\d{2}-\d{2}$/;
+    if (!re.test(from) || !re.test(to) || to < from) throw new InvalidError("from/to must be YYYY-MM-DD with from <= to");
+    const flows = this.db
+      .prepare(
+        `SELECT a.currency_code,
+                COALESCE(SUM(CASE WHEN t.kind = 'income' THEN t.amount_minor END), 0) AS income_minor,
+                COALESCE(SUM(CASE WHEN t.kind <> 'income' THEN t.amount_minor END), 0) AS expense_minor
+         FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE t.occurred_on BETWEEN ? AND ? AND t.transfer_group IS NULL
+         GROUP BY a.currency_code ORDER BY a.currency_code`,
+      )
+      .all(from, to) as unknown as CurrencyFlow[];
+    const conv = this.converter();
+    const out: PeriodTotals = {
+      from, to, currency: conv.target, income_minor: 0, expense_minor: 0, net_minor: 0, by_currency: flows, missing: [],
+    };
+    for (const f of flows) {
+      const inc = conv.toDisplay(f.income_minor, f.currency_code);
+      const exp = conv.toDisplay(f.expense_minor, f.currency_code);
+      if (inc === null || exp === null) {
+        out.missing.push(f.currency_code);
+        continue;
+      }
+      out.income_minor += inc.minor;
+      out.expense_minor += exp.minor;
+    }
+    out.net_minor = out.income_minor - out.expense_minor;
+    return out;
   }
 
   // ---- calendar ----
