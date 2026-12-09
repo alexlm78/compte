@@ -4,6 +4,7 @@ import { openDb } from "./db.js";
 import { ConflictError, InvalidError, Store } from "./store.js";
 import { convertMinor, formatRate, parseRate } from "./rates.js";
 import { banguatClient, parseBanguat } from "./banguat.js";
+import { ecbClient, parseEcb } from "./ecb.js";
 
 const migrations = new URL("../../migrations", import.meta.url).pathname;
 const newStore = () => new Store(openDb(":memory:", migrations));
@@ -61,6 +62,30 @@ test("banguat client sends SOAP request and handles HTTP errors", async () => {
 
   const down = (async () => new Response("boom", { status: 500 })) as unknown as typeof fetch;
   await assert.rejects(banguatClient("https://example.test/ws", down).today());
+});
+
+const ECB_SAMPLE = `<?xml version="1.0" encoding="UTF-8"?>
+<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref">
+<Cube><Cube time="2026-12-09"><Cube currency="USD" rate="1.0832"/><Cube currency="JPY" rate="163.45"/><Cube currency="BAD" rate="abc"/></Cube></Cube>
+</gesmes:Envelope>`;
+
+test("ecb parsing, client and rate source", async () => {
+  const rates = parseEcb(ECB_SAMPLE);
+  assert.deepEqual(rates.map((r) => [r.to, r.rate, r.rate_date]), [["USD", "1.0832", "2026-12-09"], ["JPY", "163.45", "2026-12-09"]]);
+  assert.throws(() => parseEcb("<html/>"), /no rates/);
+  assert.throws(() => parseEcb(ECB_SAMPLE.replace("2026-12-09", "09/12/2026")), /bad date/);
+  assert.throws(() => parseEcb(`<Cube><Cube time="2026-12-09"><Cube currency="USD" rate="0"/></Cube></Cube>`), /usable/);
+
+  const ok = (async () => new Response(ECB_SAMPLE, { status: 200 })) as unknown as typeof fetch;
+  assert.equal((await ecbClient("https://example.test/ecb", ok).latest()).length, 2);
+  const down = (async () => new Response("boom", { status: 500 })) as unknown as typeof fetch;
+  await assert.rejects(ecbClient("https://example.test/ecb", down).latest());
+
+  // ecb is a valid history source (migration 0006 relaxed the CHECK)
+  const s = newStore();
+  const saved = s.saveRate({ from: "EUR", to: "USD", rate: "1.0832", source: "ecb", rate_date: "2026-12-09" });
+  assert.equal(saved.source, "ecb");
+  assert.throws(() => s.saveRate({ from: "EUR", to: "USD", rate: "1.1", source: "nope" as never }), InvalidError);
 });
 
 test("period totals convert income and expenses, skip transfers", () => {

@@ -219,7 +219,7 @@ async function loadRates() {
     const key = `${r.from}>${r.to}`;
     const current = !seen.has(key); // list is newest first
     seen.add(key);
-    const src = r.source === "banguat" ? "Banguat" : "manual";
+    const src = { banguat: "Banguat", ecb: "BCE" }[r.source] ?? "manual";
     return li(
       `<strong>${esc(r.from)} → ${esc(r.to)}</strong> ${esc(r.rate)} <span class="muted">· ${src} · ${esc(r.rate_date)}${current ? " · vigente" : ""}</span>`,
       `<button type="button" class="danger" data-del-rate="${r.id}" aria-label="Eliminar tipo de cambio ${esc(r.from)} a ${esc(r.to)}">×</button>`);
@@ -608,6 +608,22 @@ $("btn-banguat-save").addEventListener("click", async (ev) => {
   try {
     const r = await api("POST", "/api/exchange-rates/banguat", {});
     toast(`Banguat ${r.rate_date}: 1 ${r.from} = ${r.rate} ${r.to}`);
+    await loadRates();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btn-ecb-save").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  try {
+    const saved = await api("POST", "/api/exchange-rates/ecb", {});
+    toast(saved.length
+      ? `BCE ${saved[0].rate_date}: ${saved.map((r) => `1 EUR = ${r.rate} ${r.to}`).join(", ")}`
+      : "El BCE no publica tipos para tus monedas");
     await loadRates();
   } catch (e) {
     toast(e.message, true);

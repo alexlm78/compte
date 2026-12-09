@@ -4,6 +4,7 @@ import { openDb } from "./db.js";
 import { Store } from "./store.js";
 import { createApp } from "./server.js";
 import { banguatClient } from "./banguat.js";
+import { ecbClient } from "./ecb.js";
 
 const port = Number(env["COMPTE_PORT"] ?? 8081);
 const dbPath = env["COMPTE_DB"] ?? "compte-ts.db";
@@ -24,6 +25,7 @@ const timer = setInterval(tick, 60 * 60 * 1000);
 const server = serve({ fetch: createApp(store, {
     secureCookie: env["COMPTE_SECURE_COOKIE"] === "1",
     rates: banguatClient(env["COMPTE_BANGUAT_URL"] || undefined),
+    ecb: ecbClient(env["COMPTE_ECB_URL"] || undefined),
   }).fetch, port }, (info) =>
   console.log(`compte-ts listening on :${info.port} (db: ${dbPath})`),
 );

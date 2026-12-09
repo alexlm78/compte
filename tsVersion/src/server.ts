@@ -6,6 +6,7 @@ import { getConnInfo } from "@hono/node-server/conninfo";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { ConflictError, InvalidError, NotFoundError, type ExchangeRate, type RateInput, type Store, type User } from "./store.js";
 import type { RateSource } from "./banguat.js";
+import type { EcbSource } from "./ecb.js";
 import {
   SESSION_TTL_MS, Throttle, burnTime, checkPassword, hashPassword, hashToken, newToken, validateNewPassword,
 } from "./auth.js";
@@ -19,6 +20,8 @@ export interface AppOptions {
   secureCookie?: boolean;
   /** Official USD→GTQ rate provider; omitted disables the Banguat endpoints. */
   rates?: RateSource;
+  /** European Central Bank EUR rates; omitted disables the ECB endpoints. */
+  ecb?: EcbSource;
 }
 
 export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
@@ -214,6 +217,30 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
     const r = await banguatToday(c);
     if (r.err) return r.err;
     return c.json(publicRate(store.saveRate({ ...r.rate, source: "banguat" })), 201);
+  });
+  // ECB: EUR→X for the currencies the app has. Upstream details are logged, not leaked.
+  const ecbRates = async (c: Context<Env>) => {
+    if (!opts.ecb) return { err: c.json({ error: "el BCE no está configurado" }, 503) };
+    const have = new Set(store.listCurrencies().map((x) => x.code));
+    if (!have.has("EUR")) {
+      return { err: c.json({ error: "el BCE publica tipos contra el EUR: agrega primero la moneda EUR" }, 400) };
+    }
+    try {
+      return { rates: (await opts.ecb.latest()).filter((r) => r.to !== "EUR" && have.has(r.to)) };
+    } catch (e) {
+      console.warn("ecb lookup failed:", (e as Error).message);
+      return { err: c.json({ error: "no se pudo consultar el BCE; escribe el tipo de cambio manualmente" }, 502) };
+    }
+  };
+  app.get("/api/exchange-rates/ecb", async (c) => {
+    const r = await ecbRates(c);
+    return r.err ?? c.json({ source: "ecb", rates: r.rates });
+  });
+  app.post("/api/exchange-rates/ecb", async (c) => {
+    const r = await ecbRates(c);
+    if (r.err) return r.err;
+    const saved = r.rates!.map((x) => publicRate(store.saveRate({ ...x, source: "ecb" })));
+    return c.json(saved, 201);
   });
   app.get("/api/calendar", (c) => c.json(store.calendar(c.req.query("from") ?? "", c.req.query("to") ?? "")));
   app.get("/api/colors", (c) => c.json(store.listKindColors()));

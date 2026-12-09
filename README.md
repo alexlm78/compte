@@ -37,7 +37,8 @@ make build   # bin/compte, single static binary
 
 Env: `COMPTE_ADDR` (default `:8080`), `COMPTE_DB` (default `compte.db`),
 `COMPTE_SECURE_COOKIE=1` (set when serving over HTTPS),
-`COMPTE_BANGUAT_URL` (optional override of the Banguat web service endpoint, e.g. for a mirror or tests).
+`COMPTE_BANGUAT_URL` (optional override of the Banguat web service endpoint, e.g. for a mirror or tests),
+`COMPTE_ECB_URL` (same for the ECB feed).
 
 ## Exchange rates
 
@@ -49,6 +50,11 @@ Transfers between accounts of different currencies convert the amount with an ex
   [TipoCambio web service](https://www.banguat.gob.gt/variables/ws/TipoCambio.asmx) (SOAP, `TipoCambioDia`).
   It only publishes **USD → GTQ**, so the button appears for that pair (either direction);
   every other pair is manual. If the service is down the API answers 502 and you can type the rate.
+- **European Central Bank:** the daily
+  [euro reference rates](https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml) (about 30 currencies against
+  the EUR). *Actualizar desde el BCE* saves `EUR → X` for every currency you have (the EUR must be one of them;
+  `source: ecb`) into the history; later transfers, charges and converted totals use them like any stored rate
+  (the inverse and the USD pivot are derived). Preview with `GET /api/exchange-rates/ecb`, save with `POST`.
 
 Rates are stored as integers (`rate × 10^8`) and conversions use integer math, rounding half up.
 Every rate used (typed or from Banguat) is kept in a history; if the field is left empty, the newest stored
@@ -153,6 +159,8 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 | DELETE | `/api/exchange-rates/{id}` | |
 | GET | `/api/exchange-rates/banguat` | today's official USD→GTQ rate, not saved (502 if the service fails) |
 | POST | `/api/exchange-rates/banguat` | fetch today's official rate and save it (`source: banguat`) |
+| GET | `/api/exchange-rates/ecb` | ECB `EUR → X` rates for your currencies, not saved (400 without EUR, 502 if the feed fails) |
+| POST | `/api/exchange-rates/ecb` | fetch and save those rates (`source: ecb`) |
 | GET/PUT | `/api/settings` | app properties; `{display_currency}` (must be an existing currency) |
 | GET | `/api/summary` | active accounts converted to the display currency: `total_minor`, per-account `converted_minor` (null = no rate) and `via`, `missing` currencies |
 | GET | `/api/totals` | `?from=&to=`: income/expense/net converted to the display currency (transfers excluded), plus `by_currency` and `missing` |
@@ -176,4 +184,5 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 Done: budgets/categories CRUD, currency management, auth, edit/delete, UI forms, currency conversion
 (manual or Banguat), converted dashboard totals with a configurable display currency.
 Also done: converted budgets/upcoming payments with an original-currency toggle, and a billing currency for payments
-and movements. Monthly income/expense totals are converted too. Ideas: rates for more official sources.
+and movements. Monthly income/expense totals are converted too, and the ECB is a second official rate source.
+Ideas: refresh rates automatically each day.

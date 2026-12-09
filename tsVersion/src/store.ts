@@ -41,7 +41,7 @@ export interface Transaction {
   charged_currency?: string | null;
   charged_minor?: number | null;
   rate?: string;
-  rate_source?: "manual" | "banguat";
+  rate_source?: "manual" | "banguat" | "ecb";
 }
 
 export type DisplayType = TxKind | "transfer";
@@ -62,7 +62,7 @@ export interface Transfer {
   transfer_group?: string;
   /** Cross-currency only. In: rate (to per 1 from) and rate_source. Out: rate applied, amount received. */
   rate?: string;
-  rate_source?: "manual" | "banguat";
+  rate_source?: "manual" | "banguat" | "ecb";
   to_amount_minor?: number;
 }
 
@@ -72,7 +72,7 @@ export interface ExchangeRate {
   from: string;
   to: string;
   rate: string;
-  source: "manual" | "banguat";
+  source: "manual" | "banguat" | "ecb";
   rate_date: string;
   rate_e8: number;
 }
@@ -373,7 +373,7 @@ export class Store {
       throw new InvalidError((e as Error).message);
     }
     const source = input.source || "manual";
-    if (source !== "manual" && source !== "banguat") throw new InvalidError("source must be manual or banguat");
+    if (source !== "manual" && source !== "banguat" && source !== "ecb") throw new InvalidError("source must be manual, banguat or ecb");
     const date = input.rate_date || today();
     if (!validDate(date)) throw new InvalidError("rate_date must be YYYY-MM-DD");
     const n = (this.db.prepare("SELECT COUNT(*) AS n FROM currencies WHERE code IN (?, ?)").get(from, to) as { n: number }).n;
@@ -551,7 +551,7 @@ export class Store {
 
     let rateE8: number;
     let inverse = false;
-    let source: "manual" | "banguat";
+    let source: "manual" | "banguat" | "ecb";
     let newRate: RateInput | null = null;
     if ((rate ?? "").trim() !== "") {
       try {
@@ -559,8 +559,8 @@ export class Store {
       } catch (e) {
         throw new InvalidError((e as Error).message);
       }
-      source = (rateSource || "manual") as "manual" | "banguat";
-      if (source !== "manual" && source !== "banguat") throw new InvalidError("rate_source must be manual or banguat");
+      source = (rateSource || "manual") as "manual" | "banguat" | "ecb";
+      if (source !== "manual" && source !== "banguat" && source !== "ecb") throw new InvalidError("rate_source must be manual, banguat or ecb");
       newRate = { from: code, to: acc.cur, rate: rate!, source, rate_date: date };
     } else {
       const stored = this.latestRate(code, acc.cur);
@@ -602,7 +602,7 @@ export class Store {
     }
     t.charged_currency = t.charged_currency.trim().toUpperCase();
     t.rate = conv.rate;
-    t.rate_source = conv.source as "manual" | "banguat";
+    t.rate_source = conv.source as "manual" | "banguat" | "ecb";
     return conv.newRate;
   }
 
@@ -821,7 +821,7 @@ export class Store {
 
     let toAmount = amount;
     let rate: string | undefined;
-    let rateSource: "manual" | "banguat" | undefined;
+    let rateSource: "manual" | "banguat" | "ecb" | undefined;
     let newRate: Partial<RateInput> | null = null; // a typed or fetched rate is kept in the history
     if (row.fc !== row.dc) {
       let rateE8: number;
@@ -833,7 +833,7 @@ export class Store {
           throw new InvalidError((e as Error).message);
         }
         rateSource = input.rate_source || "manual";
-        if (rateSource !== "manual" && rateSource !== "banguat") throw new InvalidError("rate_source must be manual or banguat");
+        if (rateSource !== "manual" && rateSource !== "banguat" && rateSource !== "ecb") throw new InvalidError("rate_source must be manual, banguat or ecb");
         newRate = { from: row.fc, to: row.dc, rate: input.rate!, source: rateSource, rate_date: date };
       } else {
         const stored = this.latestRate(row.fc, row.dc);
@@ -1339,7 +1339,7 @@ export class Store {
         description: p.name,
         occurred_on: paidOn,
         ...(p.currency_code
-          ? { charged_currency: p.currency_code, charged_minor: p.amount_minor, rate, rate_source: rateSource as "manual" | "banguat" | undefined }
+          ? { charged_currency: p.currency_code, charged_minor: p.amount_minor, rate, rate_source: rateSource as "manual" | "banguat" | "ecb" | undefined }
           : {}),
       });
       try {

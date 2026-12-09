@@ -13,7 +13,7 @@ type chargeConversion struct {
 	AccountMinor int64
 	Charged      bool       // false when the billed currency is the account's own
 	Rate         string     // units of account currency per 1 billed currency, as shown to the user
-	Source       string     // manual | banguat
+	Source       string     // manual | banguat | ecb
 	NewRate      *RateInput // a typed/fetched rate to remember; nil when a stored one was used
 }
 
@@ -55,7 +55,7 @@ func (s *Store) convertCharge(accountID int64, charged string, chargedMinor int6
 			rateSource = "manual"
 		}
 		if !validSource(rateSource) {
-			return chargeConversion{}, fmt.Errorf("%w: rate_source must be manual or banguat", ErrInvalid)
+			return chargeConversion{}, fmt.Errorf("%w: rate_source must be manual, banguat or ecb", ErrInvalid)
 		}
 		out.Source = rateSource
 		out.NewRate = &RateInput{From: charged, To: accCur, Rate: rate, Source: rateSource, Date: date}

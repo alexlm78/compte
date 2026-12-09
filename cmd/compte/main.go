@@ -14,6 +14,7 @@ import (
 	"github.com/alexlm78/compte/internal/banguat"
 	"github.com/alexlm78/compte/internal/config"
 	"github.com/alexlm78/compte/internal/db"
+	"github.com/alexlm78/compte/internal/ecb"
 	"github.com/alexlm78/compte/internal/scheduler"
 	"github.com/alexlm78/compte/internal/server"
 	"github.com/alexlm78/compte/internal/store"
@@ -50,7 +51,7 @@ func run() error {
 
 	go scheduler.Run(ctx, st, time.Hour)
 
-	srv := &http.Server{Addr: cfg.Addr, Handler: server.New(st, server.Options{SecureCookie: cfg.SecureCookie, Rates: banguat.New(cfg.BanguatURL)}), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: cfg.Addr, Handler: server.New(st, server.Options{SecureCookie: cfg.SecureCookie, Rates: banguat.New(cfg.BanguatURL), ECB: ecb.New(cfg.ECBURL)}), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)

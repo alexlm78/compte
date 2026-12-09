@@ -12,6 +12,9 @@ type Config struct {
 	// BanguatURL overrides the Banco de Guatemala web service endpoint
 	// (COMPTE_BANGUAT_URL); empty uses the official one.
 	BanguatURL string
+	// ECBURL overrides the European Central Bank daily rates feed
+	// (COMPTE_ECB_URL); empty uses the official one.
+	ECBURL string
 }
 
 func Load() Config {
@@ -20,6 +23,7 @@ func Load() Config {
 		DBPath:       env("COMPTE_DB", "compte.db"),
 		SecureCookie: env("COMPTE_SECURE_COOKIE", "") == "1",
 		BanguatURL:   env("COMPTE_BANGUAT_URL", ""),
+		ECBURL:       env("COMPTE_ECB_URL", ""),
 	}
 }
 

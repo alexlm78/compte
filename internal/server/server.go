@@ -19,16 +19,18 @@ type Server struct {
 	throttle     *auth.Throttle
 	secureCookie bool
 	rates        RateSource
+	ecb          ECBSource
 }
 
 // Options configures the server.
 type Options struct {
 	SecureCookie bool       // set the Secure flag on the session cookie (use behind HTTPS)
 	Rates        RateSource // official USD→GTQ rate provider; nil disables the Banguat endpoints
+	ECB          ECBSource  // European Central Bank EUR rates; nil disables the ECB endpoints
 }
 
 func New(s *store.Store, opts Options) http.Handler {
-	srv := &Server{store: s, throttle: auth.NewThrottle(5, 15*time.Minute), secureCookie: opts.SecureCookie, rates: opts.Rates}
+	srv := &Server{store: s, throttle: auth.NewThrottle(5, 15*time.Minute), secureCookie: opts.SecureCookie, rates: opts.Rates, ecb: opts.ECB}
 	mux := http.NewServeMux()
 
 	// protected registers a route that requires a valid session.
@@ -57,6 +59,8 @@ func New(s *store.Store, opts Options) http.Handler {
 	protected("DELETE /api/exchange-rates/{id}", srv.deleteRate)
 	protected("GET /api/exchange-rates/banguat", srv.previewBanguat)
 	protected("POST /api/exchange-rates/banguat", srv.saveBanguat)
+	protected("GET /api/exchange-rates/ecb", srv.previewECB)
+	protected("POST /api/exchange-rates/ecb", srv.saveECB)
 	protected("GET /api/accounts", srv.listAccounts)
 	protected("POST /api/accounts", srv.createAccount)
 	protected("PUT /api/accounts/{id}", srv.updateAccount)
@@ -153,7 +157,7 @@ func (s *Server) applyScheduled(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		PaidOn     string `json:"paid_on"`
 		Rate       string `json:"rate"`        // only for payments billed in another currency
-		RateSource string `json:"rate_source"` // manual | banguat
+		RateSource string `json:"rate_source"` // manual | banguat | ecb
 	}
 	_ = json.NewDecoder(r.Body).Decode(&in) // body optional
 	v, err := s.store.ApplyPaymentWithRate(id, in.PaidOn, in.Rate, in.RateSource)

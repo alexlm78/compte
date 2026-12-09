@@ -16,7 +16,7 @@ type ExchangeRate struct {
 	From   string `json:"from"`
 	To     string `json:"to"`
 	Rate   string `json:"rate"`
-	Source string `json:"source"` // manual | banguat
+	Source string `json:"source"` // manual | banguat | ecb
 	Date   string `json:"rate_date"`
 	RateE8 int64  `json:"-"`
 }
@@ -29,7 +29,7 @@ type RateInput struct {
 	Date   string `json:"rate_date"`
 }
 
-func validSource(s string) bool { return s == "manual" || s == "banguat" }
+func validSource(s string) bool { return s == "manual" || s == "banguat" || s == "ecb" }
 
 const rateCols = `id, from_code, to_code, rate_e8, source, rate_date`
 
@@ -64,7 +64,7 @@ func saveRate(db queryExecer, in RateInput) (ExchangeRate, error) {
 		src = "manual"
 	}
 	if !validSource(src) {
-		return ExchangeRate{}, fmt.Errorf("%w: source must be manual or banguat", ErrInvalid)
+		return ExchangeRate{}, fmt.Errorf("%w: source must be manual, banguat or ecb", ErrInvalid)
 	}
 	date := in.Date
 	if date == "" {

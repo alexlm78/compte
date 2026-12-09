@@ -69,7 +69,7 @@ func (s *Store) CreateTransfer(t Transfer) (Transfer, error) {
 				t.RateSource = "manual"
 			}
 			if !validSource(t.RateSource) {
-				return t, fmt.Errorf("%w: rate_source must be manual or banguat", ErrInvalid)
+				return t, fmt.Errorf("%w: rate_source must be manual, banguat or ecb", ErrInvalid)
 			}
 			newRate = &RateInput{From: fromCur, To: toCur, Rate: t.Rate, Source: t.RateSource, Date: t.OccurredOn}
 		} else {
