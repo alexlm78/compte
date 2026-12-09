@@ -94,21 +94,82 @@ type BudgetStatus struct {
 	Over         bool    `json:"over"`
 }
 
-func (s *Store) CreateBudget(b Budget) (Budget, error) {
+// validateBudget normalizes and checks the fields shared by create and update.
+func validateBudget(b *Budget) error {
 	b.Name = strings.TrimSpace(b.Name)
 	if b.Name == "" || b.CurrencyCode == "" {
-		return b, fmt.Errorf("%w: name and currency_code required", ErrInvalid)
+		return fmt.Errorf("%w: name and currency_code required", ErrInvalid)
 	}
 	if b.LimitMinor < 0 {
-		return b, fmt.Errorf("%w: limit_minor must be >= 0", ErrInvalid)
+		return fmt.Errorf("%w: limit_minor must be >= 0", ErrInvalid)
 	}
 	start, err1 := time.Parse(DateLayout, b.PeriodStart)
 	end, err2 := time.Parse(DateLayout, b.PeriodEnd)
 	if err1 != nil || err2 != nil {
-		return b, fmt.Errorf("%w: period_start and period_end must be YYYY-MM-DD", ErrInvalid)
+		return fmt.Errorf("%w: period_start and period_end must be YYYY-MM-DD", ErrInvalid)
 	}
 	if end.Before(start) {
-		return b, fmt.Errorf("%w: period_end must not be before period_start", ErrInvalid)
+		return fmt.Errorf("%w: period_end must not be before period_start", ErrInvalid)
+	}
+	return nil
+}
+
+// UpdateBudget replaces a budget's fields. The currency can't change while
+// transactions are linked, since they must share the budget's currency.
+func (s *Store) UpdateBudget(id int64, b Budget) (Budget, error) {
+	if err := validateBudget(&b); err != nil {
+		return b, err
+	}
+	var curCur string
+	if err := s.DB.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, id).Scan(&curCur); err != nil {
+		return b, ErrNotFound
+	}
+	if curCur != b.CurrencyCode {
+		var linked int
+		if err := s.DB.QueryRow(`SELECT COUNT(*) FROM transactions WHERE budget_id = ?`, id).Scan(&linked); err != nil {
+			return b, err
+		}
+		if linked > 0 {
+			return b, fmt.Errorf("%w: cannot change currency while %d transactions are linked", ErrInvalid, linked)
+		}
+	}
+	_, err := s.DB.Exec(`UPDATE budgets SET name=?, category_id=?, currency_code=?, limit_minor=?,
+		period_start=?, period_end=? WHERE id=?`,
+		b.Name, b.CategoryID, b.CurrencyCode, b.LimitMinor, b.PeriodStart, b.PeriodEnd, id)
+	if err != nil {
+		return b, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	b.ID = id
+	return b, nil
+}
+
+// UpdateCategory renames a category (case-insensitive unique).
+func (s *Store) UpdateCategory(id int64, c Category) (Category, error) {
+	c.Name = strings.TrimSpace(c.Name)
+	if c.Name == "" || len(c.Name) > 60 {
+		return c, fmt.Errorf("%w: name required (max 60 chars)", ErrInvalid)
+	}
+	var other int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM categories WHERE name = ? COLLATE NOCASE AND id <> ?`, c.Name, id).Scan(&other); err != nil {
+		return c, err
+	}
+	if other > 0 {
+		return c, fmt.Errorf("%w: category %q already exists", ErrInvalid, c.Name)
+	}
+	res, err := s.DB.Exec(`UPDATE categories SET name = ? WHERE id = ?`, c.Name, id)
+	if err != nil {
+		return c, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return c, ErrNotFound
+	}
+	c.ID = id
+	return c, nil
+}
+
+func (s *Store) CreateBudget(b Budget) (Budget, error) {
+	if err := validateBudget(&b); err != nil {
+		return b, err
 	}
 	res, err := s.DB.Exec(
 		`INSERT INTO budgets (name, category_id, currency_code, limit_minor, period_start, period_end)

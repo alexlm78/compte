@@ -236,6 +236,17 @@ export class Store {
     return { id: Number(r.lastInsertRowid), name };
   }
 
+  updateCategory(id: number, input: Partial<Category>): Category {
+    const name = (input.name ?? "").trim();
+    if (!name || name.length > 60) throw new InvalidError("name required (max 60 chars)");
+    if (this.db.prepare("SELECT 1 FROM categories WHERE name = ? COLLATE NOCASE AND id <> ?").get(name, id)) {
+      throw new InvalidError(`category "${name}" already exists`);
+    }
+    const r = this.db.prepare("UPDATE categories SET name = ? WHERE id = ?").run(name, id);
+    if (r.changes === 0) throw new NotFoundError("not found");
+    return { id, name };
+  }
+
   /** Refuses to delete a category that is still referenced. */
   deleteCategory(id: number): void {
     const row = this.db
@@ -251,7 +262,8 @@ export class Store {
   }
 
   // ---- budgets ----
-  createBudget(input: Partial<Budget>): Budget {
+  /** Shared by create and update: normalizes and validates, throws InvalidError. */
+  private validateBudget(input: Partial<Budget>) {
     const name = (input.name ?? "").trim();
     if (!name || !input.currency_code) throw new InvalidError("name and currency_code required");
     const limit = input.limit_minor ?? 0;
@@ -260,16 +272,51 @@ export class Store {
     const valid = (d?: string) => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d));
     if (!valid(start) || !valid(end)) throw new InvalidError("period_start and period_end must be YYYY-MM-DD");
     if (end! < start!) throw new InvalidError("period_end must not be before period_start");
+    return {
+      name, limit, start: start!, end: end!, currency: input.currency_code,
+      category_id: input.category_id ?? null,
+    };
+  }
+
+  /** Currency can't change while transactions are linked (they must share it). */
+  updateBudget(id: number, input: Partial<Budget>): Budget {
+    const v = this.validateBudget(input);
+    const cur = this.db.prepare("SELECT currency_code FROM budgets WHERE id = ?").get(id) as
+      | { currency_code: string }
+      | undefined;
+    if (!cur) throw new NotFoundError("not found");
+    if (cur.currency_code !== v.currency) {
+      const { n } = this.db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE budget_id = ?").get(id) as { n: number };
+      if (n > 0) throw new InvalidError(`cannot change currency while ${n} transactions are linked`);
+    }
+    try {
+      this.db
+        .prepare(
+          `UPDATE budgets SET name=?, category_id=?, currency_code=?, limit_minor=?, period_start=?, period_end=?
+           WHERE id=?`,
+        )
+        .run(v.name, v.category_id, v.currency, v.limit, v.start, v.end, id);
+    } catch (e) {
+      throw new InvalidError((e as Error).message);
+    }
+    return {
+      id, name: v.name, category_id: v.category_id, currency_code: v.currency,
+      limit_minor: v.limit, period_start: v.start, period_end: v.end,
+    };
+  }
+
+  createBudget(input: Partial<Budget>): Budget {
+    const v = this.validateBudget(input);
     try {
       const r = this.db
         .prepare(
           `INSERT INTO budgets (name, category_id, currency_code, limit_minor, period_start, period_end)
            VALUES (?,?,?,?,?,?)`,
         )
-        .run(name, input.category_id ?? null, input.currency_code, limit, start!, end!);
+        .run(v.name, v.category_id, v.currency, v.limit, v.start, v.end);
       return {
-        id: Number(r.lastInsertRowid), name, category_id: input.category_id ?? null,
-        currency_code: input.currency_code, limit_minor: limit, period_start: start!, period_end: end!,
+        id: Number(r.lastInsertRowid), name: v.name, category_id: v.category_id,
+        currency_code: v.currency, limit_minor: v.limit, period_start: v.start, period_end: v.end,
       };
     } catch (e) {
       throw new InvalidError((e as Error).message);

@@ -21,6 +21,32 @@ func (s *Server) createCategory(w http.ResponseWriter, r *http.Request) {
 	respond(w, v, err, http.StatusCreated)
 }
 
+func (s *Server) updateCategory(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var in store.Category
+	if !decode(w, r, &in) {
+		return
+	}
+	v, err := s.store.UpdateCategory(id, in)
+	respond(w, v, err, http.StatusOK)
+}
+
+func (s *Server) updateBudget(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var in store.Budget
+	if !decode(w, r, &in) {
+		return
+	}
+	v, err := s.store.UpdateBudget(id, in)
+	respond(w, v, err, http.StatusOK)
+}
+
 func (s *Server) deleteCategory(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {

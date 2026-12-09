@@ -157,6 +157,12 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
 
   app.get("/api/categories", (c) => c.json(store.listCategories()));
   app.post("/api/categories", async (c) => c.json(store.createCategory(await c.req.json()), 201));
+  app.put("/api/categories/:id", async (c) =>
+    c.json(store.updateCategory(Number(c.req.param("id")), await c.req.json())),
+  );
+  app.put("/api/budgets/:id", async (c) =>
+    c.json(store.updateBudget(Number(c.req.param("id")), await c.req.json())),
+  );
   app.delete("/api/categories/:id", (c) => {
     store.deleteCategory(Number(c.req.param("id")));
     return c.body(null, 204);

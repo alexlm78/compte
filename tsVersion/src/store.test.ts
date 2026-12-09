@@ -52,6 +52,23 @@ test("categories and budgets CRUD with currency check", () => {
   assert.equal(st.spent_minor, 1200);
   assert.equal(st.remaining_minor, 3800);
   assert.equal(st.category_name, "Food");
+  // update
+  const other = s.createCategory({ name: "Fun" });
+  assert.throws(() => s.updateCategory(cat.id, { name: "fun" }));
+  assert.equal(s.updateCategory(cat.id, { name: "FOOD" }).name, "FOOD");
+  assert.throws(() => s.updateCategory(9999, { name: "X" }));
+  const edit = {
+    name: "Groceries 2", category_id: other.id, currency_code: "USD", limit_minor: 9000,
+    period_start: "2026-03-01", period_end: "2026-04-15",
+  };
+  s.updateBudget(b.id, edit);
+  assert.throws(() => s.updateBudget(b.id, { ...edit, currency_code: "EUR" })); // linked tx
+  assert.throws(() => s.updateBudget(9999, edit));
+  const after = s.budgetStatuses()[0]!;
+  assert.equal(after.name, "Groceries 2");
+  assert.equal(after.category_name, "Fun");
+  assert.equal(after.remaining_minor, 7800);
+  s.updateBudget(b.id, { ...edit, category_id: cat.id });
   assert.throws(() => s.deleteCategory(cat.id)); // in use by the budget
   s.deleteBudget(b.id);
   assert.throws(() => s.deleteBudget(b.id));

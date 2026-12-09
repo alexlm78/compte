@@ -112,6 +112,38 @@ func TestCategoriesAndBudgetsCRUD(t *testing.T) {
 		t.Fatalf("status: %+v", bs)
 	}
 
+	// Update: rename category, edit budget; currency locked while transactions are linked.
+	other, _ := s.CreateCategory(Category{Name: "Fun"})
+	if _, err := s.UpdateCategory(cat.ID, Category{Name: "fun"}); err == nil {
+		t.Fatal("rename to existing name should fail")
+	}
+	if c, err := s.UpdateCategory(cat.ID, Category{Name: "FOOD"}); err != nil || c.Name != "FOOD" {
+		t.Fatalf("rename to own name (case change): %+v %v", c, err)
+	}
+	if _, err := s.UpdateCategory(9999, Category{Name: "X"}); err != ErrNotFound {
+		t.Fatalf("missing category = %v", err)
+	}
+	edit := Budget{Name: "Groceries 2", CategoryID: &other.ID, CurrencyCode: "USD", LimitMinor: 9000,
+		PeriodStart: "2026-03-01", PeriodEnd: "2026-04-15"}
+	if _, err := s.UpdateBudget(b.ID, edit); err != nil {
+		t.Fatal(err)
+	}
+	edit.CurrencyCode = "EUR"
+	if _, err := s.UpdateBudget(b.ID, edit); err == nil {
+		t.Fatal("currency change with linked transactions should fail")
+	}
+	if _, err := s.UpdateBudget(9999, Budget{Name: "x", CurrencyCode: "USD", PeriodStart: "2026-03-01", PeriodEnd: "2026-03-02"}); err != ErrNotFound {
+		t.Fatalf("missing budget = %v", err)
+	}
+	bs, _ = s.BudgetStatuses()
+	if bs[0].Name != "Groceries 2" || bs[0].LimitMinor != 9000 || *bs[0].CategoryName != "Fun" || bs[0].RemainingMin != 7800 {
+		t.Fatalf("after update: %+v", bs[0])
+	}
+	if _, err := s.UpdateBudget(b.ID, Budget{Name: "x", CurrencyCode: "USD", LimitMinor: 1, CategoryID: &cat.ID,
+		PeriodStart: "2026-03-01", PeriodEnd: "2026-04-15"}); err != nil { // restore category link for the checks below
+		t.Fatal(err)
+	}
+
 	if err := s.DeleteCategory(cat.ID); err == nil {
 		t.Fatal("in-use category should not be deletable")
 	}

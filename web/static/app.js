@@ -1,6 +1,9 @@
 "use strict";
 
-const state = { currencies: new Map(), accounts: new Map(), budgets: new Map() };
+const state = {
+  currencies: new Map(), accounts: new Map(), budgets: new Map(), categories: new Map(),
+  editing: { budget: null, category: null }, // id being edited, or null (create mode)
+};
 
 // ---------- helpers ----------
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -69,10 +72,14 @@ function fillSelects(cls, rows, label, optional) {
 
 async function loadCategories() {
   const rows = await api("GET", "/api/categories");
+  state.categories = new Map(rows.map((c) => [c.id, c]));
   fillSelects("category-select", rows, (c) => esc(c.name), true);
   $("categories").innerHTML = rows.length
     ? rows.map((c) => li(esc(c.name),
-        `<button type="button" class="danger" data-del-category="${c.id}" aria-label="Eliminar ${esc(c.name)}">×</button>`)).join("")
+        `<span class="actions">
+          <button type="button" class="secondary" data-edit-category="${c.id}" aria-label="Editar ${esc(c.name)}">✎</button>
+          <button type="button" class="danger" data-del-category="${c.id}" aria-label="Eliminar ${esc(c.name)}">×</button>
+        </span>`)).join("")
     : empty;
 }
 
@@ -89,7 +96,10 @@ async function loadBudgets() {
           : `<span class="muted">quedan ${fmt(b.remaining_minor, b.currency_code)}</span>`;
         return `<li class="stack">
           <div class="row"><span>${esc(b.name)} <span class="muted">${cat} · ${esc(b.period_start)} → ${esc(b.period_end)}</span></span>
-            <button type="button" class="danger" data-del-budget="${b.id}" aria-label="Eliminar ${esc(b.name)}">×</button></div>
+            <span class="actions">
+              <button type="button" class="secondary" data-edit-budget="${b.id}" aria-label="Editar ${esc(b.name)}">✎</button>
+              <button type="button" class="danger" data-del-budget="${b.id}" aria-label="Eliminar ${esc(b.name)}">×</button>
+            </span></div>
           <progress class="${b.over ? "over" : ""}" max="100" value="${pct}"></progress>
           <div class="row"><span class="amount">${fmt(b.spent_minor, b.currency_code)} / ${fmt(b.limit_minor, b.currency_code)}</span>${left}</div>
         </li>`;
@@ -210,20 +220,71 @@ onSubmit("form-tx", async (f) => {
   toast("Transacción registrada");
 });
 
+// ---- edit mode: the create form is reused to edit (PUT instead of POST) ----
+const EDIT_UI = {
+  category: { form: "form-category", create: "Crear categoría", save: "Guardar categoría" },
+  budget: { form: "form-budget", create: "Crear presupuesto", save: "Guardar presupuesto" },
+};
+
+function setEditMode(kind, id) {
+  state.editing[kind] = id;
+  const ui = EDIT_UI[kind];
+  const form = $(ui.form);
+  form.querySelector("button[type=submit]").textContent = id ? ui.save : ui.create;
+  form.querySelector("[data-cancel-edit]").hidden = !id;
+  if (!id) form.reset();
+}
+
+function startEdit(kind, values) {
+  const form = $(EDIT_UI[kind].form);
+  for (const [name, value] of Object.entries(values)) form.elements[name].value = value;
+  setEditMode(kind, values.id);
+  form.closest("details").open = true;
+  form.elements.name.focus();
+}
+
+const minorToText = (minor, cur) => (minor / 10 ** decimals(cur)).toFixed(decimals(cur));
+
+for (const kind of Object.keys(EDIT_UI)) {
+  $(EDIT_UI[kind].form).querySelector("[data-cancel-edit]")
+    .addEventListener("click", () => setEditMode(kind, null));
+}
+
+$("categories").addEventListener("click", (ev) => {
+  const btn = ev.target.closest("[data-edit-category]");
+  const c = btn && state.categories.get(Number(btn.dataset.editCategory));
+  if (c) startEdit("category", { id: c.id, name: c.name });
+});
+
+$("budgets").addEventListener("click", (ev) => {
+  const btn = ev.target.closest("[data-edit-budget]");
+  const b = btn && state.budgets.get(Number(btn.dataset.editBudget));
+  if (!b) return;
+  startEdit("budget", {
+    id: b.id, name: b.name, category_id: b.category_id ?? "", currency_code: b.currency_code,
+    limit: minorToText(b.limit_minor, b.currency_code),
+    period_start: b.period_start, period_end: b.period_end,
+  });
+});
+
 onSubmit("form-category", async (f) => {
-  await api("POST", "/api/categories", { name: f.name.trim() });
-  toast("Categoría creada");
+  const id = state.editing.category;
+  await api(id ? "PUT" : "POST", id ? `/api/categories/${id}` : "/api/categories", { name: f.name.trim() });
+  setEditMode("category", null);
+  toast(id ? "Categoría actualizada" : "Categoría creada");
 });
 
 onSubmit("form-budget", async (f) => {
   const limit = toMinor(f.limit, decimals(f.currency_code));
   if (limit === null || limit < 0) throw new Error("Límite inválido");
-  await api("POST", "/api/budgets", {
+  const id = state.editing.budget;
+  await api(id ? "PUT" : "POST", id ? `/api/budgets/${id}` : "/api/budgets", {
     name: f.name.trim(), currency_code: f.currency_code, limit_minor: limit,
     category_id: f.category_id ? Number(f.category_id) : undefined,
     period_start: f.period_start, period_end: f.period_end,
   });
-  toast("Presupuesto creado");
+  setEditMode("budget", null);
+  toast(id ? "Presupuesto actualizado" : "Presupuesto creado");
 });
 
 // Delete buttons (event delegation; lists are re-rendered often)
