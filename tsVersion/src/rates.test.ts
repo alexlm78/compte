@@ -134,6 +134,27 @@ test("auto rates: opt-in, once a day, no duplicates, retry on failure", async ()
   assert.equal(ecbCalls, 5);
 });
 
+test("csv export: signed decimals, billed amount, formula escaping, balances", () => {
+  const s = newStore();
+  const usd = s.createAccount({ name: "=cmd|evil", currency_code: "USD", opening_minor: 10000 });
+  const gtq = s.createAccount({ name: "GTQ", currency_code: "GTQ" });
+  s.saveRate({ from: "USD", to: "GTQ", rate: "7.6529" });
+  s.createTransaction({ account_id: usd.id, kind: "income", amount_minor: 5000, occurred_on: "2026-05-02", description: "Pago, con coma" });
+  s.createTransaction({ account_id: usd.id, kind: "expense", amount_minor: 1250, occurred_on: "2026-05-03", description: "@sum" });
+  s.createTransaction({ account_id: gtq.id, kind: "expense", charged_currency: "USD", charged_minor: 1000, occurred_on: "2026-05-04" });
+  s.createTransaction({ account_id: usd.id, kind: "expense", amount_minor: 100, occurred_on: "2026-06-01" });
+
+  const rows = s.exportTransactions(0, "2026-05-01", "2026-05-31");
+  assert.equal(rows.length, 4);
+  assert.deepEqual([rows[1]![1], rows[1]![4], rows[2]![4], rows[2]![5]], ["'=cmd|evil", "50.00", "-12.50", "'@sum"]);
+  assert.deepEqual([rows[3]![2], rows[3]![4], rows[3]![8], rows[3]![9]], ["GTQ", "-76.53", "USD", "-10.00"]);
+  assert.equal(s.exportTransactions(gtq.id).length, 2);
+  assert.throws(() => s.exportTransactions(0, "nope"), InvalidError);
+
+  const acc = s.exportAccounts();
+  assert.deepEqual([acc[1]![3], acc[1]![6], acc[2]![3], acc[2]![6]], ["136.50", "136.50", "-76.53", "-9.99"]);
+});
+
 test("period totals convert income and expenses, skip transfers", () => {
   const s = newStore();
   const usd = s.createAccount({ name: "USD", currency_code: "USD", opening_minor: 100000 });

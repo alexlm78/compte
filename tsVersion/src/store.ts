@@ -2,6 +2,7 @@
 import { randomBytes } from "node:crypto";
 import type { DB } from "./db.js";
 import { RATE_SCALE, convertMinor, formatRate, parseRate } from "./rates.js";
+import { formatMoney } from "./money.js";
 
 const MAX_CALENDAR_DAYS = 70;
 
@@ -229,6 +230,9 @@ export interface CurrencyRow {
   /** payments and movements billed in this currency while paid from an account in another */
   charges: number;
 }
+
+/** Neutralizes spreadsheet formula injection: a text cell starting with = + - @ (or tab/CR) gets a leading '. */
+export const safeCell = (s: string): string => (/^[=+\-@\t\r]/.test(s) ? `'${s}` : s);
 
 const validDate = (d?: string): d is string =>
   !!d && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d));
@@ -1030,6 +1034,65 @@ export class Store {
     const r = this.db.prepare("UPDATE kind_colors SET color = ? WHERE kind = ?").run(color, kind);
     if (r.changes === 0) throw new NotFoundError("not found");
     return { kind: kind as DisplayType, color };
+  }
+
+  // ---- CSV export ----
+  /**
+   * Rows (header first) for the movements in [from, to] (both optional). Amounts are decimal and
+   * signed from the account's point of view (expenses/payments negative). Oldest first.
+   * Text cells starting with = + - @ are prefixed with ' (spreadsheet formula injection).
+   */
+  exportTransactions(accountId = 0, from = "", to = ""): string[][] {
+    if ((from && !validDate(from)) || (to && !validDate(to))) throw new InvalidError("from/to must be YYYY-MM-DD");
+    const rows = this.db
+      .prepare(
+        `SELECT t.occurred_on, a.name AS account, a.currency_code, c.minor_unit,
+                CASE WHEN t.transfer_group IS NOT NULL THEN 'transfer' ELSE t.kind END AS type,
+                t.kind, t.amount_minor, t.description,
+                COALESCE(cat.name, '') AS category, COALESCE(b.name, '') AS budget,
+                t.charged_currency, t.charged_minor, cc.minor_unit AS charged_unit, t.transfer_group
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         JOIN currencies c ON c.code = a.currency_code
+         LEFT JOIN categories cat ON cat.id = t.category_id
+         LEFT JOIN budgets b ON b.id = t.budget_id
+         LEFT JOIN currencies cc ON cc.code = t.charged_currency
+         WHERE (? = 0 OR t.account_id = ?) AND (? = '' OR t.occurred_on >= ?) AND (? = '' OR t.occurred_on <= ?)
+         ORDER BY t.occurred_on, t.id`,
+      )
+      .all(accountId, accountId, from, from, to, to) as unknown as Array<Record<string, string | number | null>>;
+    const out: string[][] = [[
+      "date", "account", "currency", "type", "amount", "description", "category", "budget",
+      "charged_currency", "charged_amount", "transfer_group",
+    ]];
+    for (const r of rows) {
+      const sign = r.kind === "income" ? 1 : -1;
+      const charged = r.charged_currency !== null && r.charged_minor !== null;
+      out.push([
+        String(r.occurred_on), safeCell(String(r.account)), String(r.currency_code), String(r.type),
+        formatMoney(sign * Number(r.amount_minor), Number(r.minor_unit)),
+        safeCell(String(r.description ?? "")), safeCell(String(r.category)), safeCell(String(r.budget)),
+        charged ? String(r.charged_currency) : "",
+        charged ? formatMoney(sign * Number(r.charged_minor), Number(r.charged_unit)) : "",
+        r.transfer_group === null ? "" : String(r.transfer_group),
+      ]);
+    }
+    return out;
+  }
+
+  /** Rows (header first): balances per account, plus the display-currency equivalent when a rate path exists. */
+  exportAccounts(): string[][] {
+    const conv = this.converter();
+    const units = new Map(this.listCurrencies().map((c) => [c.code, c.minor_unit]));
+    const out: string[][] = [["account", "type", "currency", "balance", "archived", "display_currency", "balance_in_display_currency"]];
+    for (const a of this.listAllAccounts()) {
+      const shown = conv.toDisplay(a.balance_minor, a.currency_code);
+      out.push([
+        safeCell(a.name), a.kind, a.currency_code, formatMoney(a.balance_minor, units.get(a.currency_code)),
+        String(a.archived), conv.target, shown ? formatMoney(shown.minor, units.get(conv.target)) : "",
+      ]);
+    }
+    return out;
   }
 
   // ---- period totals ----

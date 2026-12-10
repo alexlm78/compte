@@ -156,6 +156,18 @@
       <!-- ===== Cuentas y monedas ===== -->
       <section id="view-accounts" class="view" data-title="Cuentas y monedas" hidden>
         <div class="card">
+          <h2>Exportar a CSV</h2>
+          <form id="form-export" class="form" method="get" action="/api/export/transactions.csv">
+            <label>Cuenta <select name="account_id" class="account-select-all"></select></label>
+            <label>Desde <input name="from" type="date"></label>
+            <label>Hasta <input name="to" type="date"></label>
+            <button type="submit">Descargar movimientos</button>
+          </form>
+          <p class="muted hint">Los gastos y pagos salen en negativo. Si un movimiento se cobró en otra moneda se
+            incluye el importe original. Vacío = todas las cuentas y todas las fechas.
+            <a href="/api/export/accounts.csv" download>Descargar saldos de cuentas</a>.</p>
+        </div>
+        <div class="card">
           <h2>Cuentas</h2>
           <ul id="accounts"><li class="muted">Cargando…</li></ul>
           <details>

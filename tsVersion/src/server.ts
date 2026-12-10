@@ -180,6 +180,20 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
       ),
     ),
   );
+  // CSV downloads (UTF-8 BOM so Excel reads accents; RFC 4180 quoting like Go's encoding/csv).
+  const csv = (c: Context<Env>, name: string, rows: string[][]) => {
+    const cell = (s: string) => (/[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s);
+    const day = new Date().toLocaleDateString("sv"); // YYYY-MM-DD, local
+    return c.body("﻿" + rows.map((r) => r.map(cell).join(",")).join("\n") + "\n", 200, {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${name}-${day}.csv"`,
+      "Cache-Control": "no-store",
+    });
+  };
+  app.get("/api/export/transactions.csv", (c) =>
+    csv(c, "movimientos", store.exportTransactions(Number(c.req.query("account_id") ?? 0), c.req.query("from") ?? "", c.req.query("to") ?? "")),
+  );
+  app.get("/api/export/accounts.csv", (c) => csv(c, "cuentas", store.exportAccounts()));
   app.post("/api/transfers", async (c) => c.json(store.createTransfer(await c.req.json()), 201));
 
   app.get("/api/settings", (c) => c.json(store.getSettings()));

@@ -66,6 +66,8 @@ func New(s *store.Store, opts Options) http.Handler {
 	protected("PUT /api/accounts/{id}", srv.updateAccount)
 	protected("DELETE /api/accounts/{id}", srv.deleteAccount)
 	protected("GET /api/transactions", srv.listTransactions)
+	protected("GET /api/export/transactions.csv", srv.exportTransactions)
+	protected("GET /api/export/accounts.csv", srv.exportAccounts)
 	protected("POST /api/transactions", srv.createTransaction)
 	protected("PUT /api/transactions/{id}", srv.updateTransaction)
 	protected("DELETE /api/transactions/{id}", srv.deleteTransaction)

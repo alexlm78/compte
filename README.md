@@ -70,6 +70,20 @@ history (`source` banguat/ecb). A failure is logged and retried at the next chec
 date as the newest one for its pair is not stored again (both publish the last value over weekends). The day of the
 last success is kept in `app_settings` (`last_auto_rates_<source>`). Both the Go and TS servers run the job.
 
+### CSV export
+
+*Cuentas y monedas → Exportar a CSV* downloads:
+
+- `GET /api/export/transactions.csv?account_id=&from=&to=` (all optional): `date, account, currency, type, amount,
+  description, category, budget, charged_currency, charged_amount, transfer_group`. Oldest first. `amount` is a
+  decimal in the account's currency, **negative for expenses and payments**; when a movement was billed in another
+  currency the original amount is in `charged_*` (same sign).
+- `GET /api/export/accounts.csv`: `account, type, currency, balance, archived, display_currency,
+  balance_in_display_currency` (empty when there is no rate path).
+
+Files start with a UTF-8 BOM so Excel reads accents. Text cells beginning with `= + - @` are prefixed with `'`
+so a spreadsheet never runs them as a formula.
+
 ### Totals in one currency
 
 The Panel's *Cuentas* tab shows the total balance converted to the **display currency**, chosen under
@@ -172,6 +186,8 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 | POST | `/api/exchange-rates/ecb` | fetch and save those rates (`source: ecb`) |
 | GET/PUT | `/api/settings` | app properties; `{display_currency}` (must be an existing currency) |
 | GET | `/api/summary` | active accounts converted to the display currency: `total_minor`, per-account `converted_minor` (null = no rate) and `via`, `missing` currencies |
+| GET | `/api/export/transactions.csv` | `?account_id=&from=&to=`: movements as CSV download |
+| GET | `/api/export/accounts.csv` | balances per account as CSV download |
 | GET | `/api/totals` | `?from=&to=`: income/expense/net converted to the display currency (transfers excluded), plus `by_currency` and `missing` |
 | GET | `/api/calendar` | `?from=&to=` (max 70 days): done movements + scheduled occurrences (recurring projected; `done`/`scheduled`/`overdue`) |
 | GET | `/api/colors` | color per movement type |
@@ -194,4 +210,4 @@ Done: budgets/categories CRUD, currency management, auth, edit/delete, UI forms,
 (manual or Banguat), converted dashboard totals with a configurable display currency.
 Also done: converted budgets/upcoming payments with an original-currency toggle, and a billing currency for payments
 and movements. Monthly income/expense totals are converted too, and the ECB is a second official rate source.
-Rates can be refreshed automatically each day. Ideas: more rate sources, charts of spending by category, CSV export.
+Rates can be refreshed automatically each day. CSV export of movements and balances is done. Ideas: more rate sources, charts of spending by category.

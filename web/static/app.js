@@ -317,6 +317,13 @@ async function loadAccounts() {
           `<span class="actions">${bal(a)}<button type="button" class="secondary" data-restore-account="${a.id}">Restaurar</button></span>`)).join("")
       : "");
   fillSelects("account-select", active, (a) => `${esc(a.name)} (${esc(a.currency_code)})`, false);
+  // export picker: every account (archived too), "" = all
+  document.querySelectorAll("select.account-select-all").forEach((sel) => {
+    const prev = sel.value;
+    sel.innerHTML = `<option value="">— todas —</option>` +
+      all.map((a) => `<option value="${a.id}">${esc(a.name)} (${esc(a.currency_code)})${a.archived ? " · archivada" : ""}</option>`).join("");
+    if (prev) sel.value = prev;
+  });
 }
 
 async function loadScheduled() {

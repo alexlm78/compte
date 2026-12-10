@@ -666,6 +666,47 @@ func TestAutoRatesSettings(t *testing.T) {
 	}
 }
 
+func TestExportCSVRows(t *testing.T) {
+	s := newTestStore(t)
+	usd, _ := s.CreateAccount(Account{Name: "=cmd|evil", CurrencyCode: "USD", OpeningMinor: 10000})
+	gtq, _ := s.CreateAccount(Account{Name: "GTQ", CurrencyCode: "GTQ"})
+	if _, err := s.SaveRate(RateInput{From: "USD", To: "GTQ", Rate: "7.6529"}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(in Transaction) {
+		t.Helper()
+		if _, err := s.CreateTransaction(in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk(Transaction{AccountID: usd.ID, Kind: "income", AmountMinor: 5000, OccurredOn: "2026-05-02", Description: "Pago, con coma"})
+	mk(Transaction{AccountID: usd.ID, Kind: "expense", AmountMinor: 1250, OccurredOn: "2026-05-03", Description: "@sum"})
+	mk(Transaction{AccountID: gtq.ID, Kind: "expense", ChargedCurrency: strPtr("USD"), ChargedMinor: i64(1000), OccurredOn: "2026-05-04"})
+	mk(Transaction{AccountID: usd.ID, Kind: "expense", AmountMinor: 100, OccurredOn: "2026-06-01"})
+
+	rows, err := s.ExportTransactions(0, "2026-05-01", "2026-05-31")
+	if err != nil || len(rows) != 4 { // header + 3
+		t.Fatalf("rows: %v %v", rows, err)
+	}
+	if rows[1][1] != "'=cmd|evil" || rows[1][4] != "50.00" || rows[2][4] != "-12.50" || rows[2][5] != "'@sum" {
+		t.Fatalf("income/expense/escaping: %v %v", rows[1], rows[2])
+	}
+	if rows[3][2] != "GTQ" || rows[3][4] != "-76.53" || rows[3][8] != "USD" || rows[3][9] != "-10.00" {
+		t.Fatalf("charged row: %v", rows[3])
+	}
+	if rows, _ = s.ExportTransactions(gtq.ID, "", ""); len(rows) != 2 {
+		t.Fatalf("account filter: %v", rows)
+	}
+	if _, err := s.ExportTransactions(0, "nope", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad date: %v", err)
+	}
+
+	acc, err := s.ExportAccounts()
+	if err != nil || len(acc) != 3 || acc[1][3] != "136.50" || acc[1][6] != "136.50" || acc[2][3] != "-76.53" || acc[2][6] != "-9.99" {
+		t.Fatalf("accounts: %v %v", acc, err)
+	}
+}
+
 func TestPeriodTotals(t *testing.T) {
 	s := newTestStore(t)
 	usd, _ := s.CreateAccount(Account{Name: "USD", CurrencyCode: "USD", OpeningMinor: 100000})
@@ -948,7 +989,8 @@ func TestChargeCurrencyOnTransactionsAndScheduled(t *testing.T) {
 	}
 }
 
-func i64(v int64) *int64 { return &v }
+func i64(v int64) *int64      { return &v }
+func strPtr(v string) *string { return &v }
 
 func TestResetPassword(t *testing.T) {
 	s := newTestStore(t)
