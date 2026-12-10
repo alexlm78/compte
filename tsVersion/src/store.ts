@@ -201,6 +201,22 @@ export interface Summary {
   missing: string[]; // currencies with no rate path; their accounts are left out of the total
 }
 
+export interface CategorySpending {
+  category_id: number | null; // null = movements without a category
+  name: string;
+  minor: number; // in the display currency
+  by_currency: Array<{ currency_code: string; minor: number }>;
+}
+
+export interface Spending {
+  from: string;
+  to: string;
+  currency: string;
+  total_minor: number;
+  categories: CategorySpending[];
+  missing: string[];
+}
+
 export interface CurrencyFlow {
   currency_code: string;
   income_minor: number;
@@ -1092,6 +1108,50 @@ export class Store {
         String(a.archived), conv.target, shown ? formatMoney(shown.minor, units.get(conv.target)) : "",
       ]);
     }
+    return out;
+  }
+
+  // ---- spending by category ----
+  /**
+   * Expenses and payments in [from, to] by category, converted to the display currency, biggest first.
+   * Transfers and income are not spending. Each (category, currency) is summed first and converted once;
+   * currencies with no rate path are left out of the amounts and listed in `missing`.
+   */
+  spendingByCategory(from: string, to: string): Spending {
+    if (!validDate(from) || !validDate(to) || to < from) throw new InvalidError("from/to must be YYYY-MM-DD with from <= to");
+    const rows = this.db
+      .prepare(
+        `SELECT t.category_id, COALESCE(c.name, '') AS name, a.currency_code, SUM(t.amount_minor) AS minor
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         LEFT JOIN categories c ON c.id = t.category_id
+         WHERE t.occurred_on BETWEEN ? AND ? AND t.kind <> 'income' AND t.transfer_group IS NULL
+         GROUP BY t.category_id, a.currency_code
+         ORDER BY a.currency_code`,
+      )
+      .all(from, to) as unknown as Array<{ category_id: number | null; name: string; currency_code: string; minor: number }>;
+    const conv = this.converter();
+    const out: Spending = { from, to, currency: conv.target, total_minor: 0, categories: [], missing: [] };
+    const byKey = new Map<number, CategorySpending>(); // 0 = no category
+    const missing = new Set<string>();
+    for (const r of rows) {
+      const key = r.category_id ?? 0;
+      let cat = byKey.get(key);
+      if (!cat) {
+        cat = { category_id: r.category_id, name: r.name, minor: 0, by_currency: [] };
+        byKey.set(key, cat);
+      }
+      cat.by_currency.push({ currency_code: r.currency_code, minor: r.minor });
+      const m = conv.toDisplay(r.minor, r.currency_code);
+      if (m === null) {
+        missing.add(r.currency_code);
+        continue;
+      }
+      cat.minor += m.minor;
+      out.total_minor += m.minor;
+    }
+    out.categories = [...byKey.values()].sort((a, b) => b.minor - a.minor || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    out.missing = [...missing].sort();
     return out;
   }
 

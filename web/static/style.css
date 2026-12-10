@@ -129,6 +129,10 @@ progress.over::-webkit-progress-value { background: var(--danger); }
 progress.over::-moz-progress-bar { background: var(--danger); }
 progress.over { accent-color: var(--danger); }
 
+/* spending by category: label + amount on one line, bar below */
+ul.bars li.bar-row { display: grid; grid-template-columns: 1fr auto; gap: .25rem .75rem; }
+ul.bars li.bar-row progress { grid-column: 1 / -1; }
+
 /* ---------- toast ---------- */
 .toast { position: fixed; right: 16px; bottom: 16px; max-width: 320px; padding: 10px 14px; z-index: 40;
          border-radius: 8px; background: var(--primary); color: var(--on-primary); font-size: .875rem; }

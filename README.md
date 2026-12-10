@@ -70,6 +70,15 @@ history (`source` banguat/ecb). A failure is logged and retried at the next chec
 date as the newest one for its pair is not stored again (both publish the last value over weekends). The day of the
 last success is kept in `app_settings` (`last_auto_rates_<source>`). Both the Go and TS servers run the job.
 
+### Spending by category
+
+`GET /api/spending?from=&to=` groups expenses and payments in a date range by category, converted to the display
+currency and sorted from the biggest: `{currency, total_minor, categories[{category_id, name, minor, by_currency[]}],
+missing[]}`. Income and transfers are not spending; movements without a category come back with `category_id: null`.
+Each (category, currency) is summed first and converted once; currencies with no rate path are left out and listed
+in `missing`. The Panel's *Cuentas* tab draws it as bars for the month selected in the calendar (percentage of the
+total), or as the original amounts per currency when the conversion checkbox is off.
+
 ### CSV export
 
 *Cuentas y monedas → Exportar a CSV* downloads:
@@ -188,6 +197,7 @@ All `/api/*` routes except `/api/login` require a session. The UI redirects to `
 | GET | `/api/summary` | active accounts converted to the display currency: `total_minor`, per-account `converted_minor` (null = no rate) and `via`, `missing` currencies |
 | GET | `/api/export/transactions.csv` | `?account_id=&from=&to=`: movements as CSV download |
 | GET | `/api/export/accounts.csv` | balances per account as CSV download |
+| GET | `/api/spending` | `?from=&to=`: expenses by category converted to the display currency, biggest first, plus `missing` |
 | GET | `/api/totals` | `?from=&to=`: income/expense/net converted to the display currency (transfers excluded), plus `by_currency` and `missing` |
 | GET | `/api/calendar` | `?from=&to=` (max 70 days): done movements + scheduled occurrences (recurring projected; `done`/`scheduled`/`overdue`) |
 | GET | `/api/colors` | color per movement type |
@@ -210,4 +220,4 @@ Done: budgets/categories CRUD, currency management, auth, edit/delete, UI forms,
 (manual or Banguat), converted dashboard totals with a configurable display currency.
 Also done: converted budgets/upcoming payments with an original-currency toggle, and a billing currency for payments
 and movements. Monthly income/expense totals are converted too, and the ECB is a second official rate source.
-Rates can be refreshed automatically each day. CSV export of movements and balances is done. Ideas: more rate sources, charts of spending by category.
+Rates can be refreshed automatically each day. CSV export of movements and balances is done. Spending by category is charted on the Panel. Ideas: more rate sources.

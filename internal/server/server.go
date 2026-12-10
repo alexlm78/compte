@@ -54,6 +54,7 @@ func New(s *store.Store, opts Options) http.Handler {
 	protected("PUT /api/settings", srv.putSettings)
 	protected("GET /api/summary", srv.summary)
 	protected("GET /api/totals", srv.periodTotals)
+	protected("GET /api/spending", srv.spending)
 	protected("GET /api/exchange-rates", srv.listRates)
 	protected("POST /api/exchange-rates", srv.createRate)
 	protected("DELETE /api/exchange-rates/{id}", srv.deleteRate)

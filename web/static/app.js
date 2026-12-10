@@ -418,11 +418,37 @@ async function loadTotals() {
     : "";
 }
 
+// Spending by category for the calendar's month: bars in the display currency, or the original amounts.
+async function loadSpending() {
+  const { from, to } = calendar.range;
+  const sp = await api("GET", `/api/spending?from=${from}&to=${to}`);
+  const name = (c) => (c.category_id === null ? "Sin categoría" : esc(c.name));
+  let html;
+  if (!sp.categories.length) {
+    html = `<li class="muted">Sin gastos este mes.</li>`;
+  } else if (state.showConverted) {
+    const max = Math.max(...sp.categories.map((c) => c.minor), 1);
+    html = sp.categories.map((c) => {
+      const pct = sp.total_minor > 0 ? Math.round((c.minor / sp.total_minor) * 100) : 0;
+      return `<li class="bar-row"><span>${name(c)} <span class="muted">· ${pct}%</span></span>
+        <span class="amount">${fmt(c.minor, sp.currency)}</span>
+        <progress max="${max}" value="${Math.max(c.minor, 0)}" aria-label="${name(c)}: ${pct}%"></progress></li>`;
+    }).join("");
+  } else {
+    html = sp.categories.map((c) => li(name(c),
+      c.by_currency.map((x) => `<span class="amount">${fmt(x.minor, x.currency_code)}</span>`).join(" + "))).join("");
+  }
+  $("dash-spending").innerHTML = html;
+  $("dash-spending-note").textContent = state.showConverted && sp.missing.length
+    ? `No incluye ${sp.missing.join(", ")}: falta un tipo de cambio hacia ${sp.currency}.`
+    : "";
+}
+
 async function loadCalendar() {
   const { from, to } = calendar.range;
   state.events = await api("GET", `/api/calendar?from=${from}&to=${to}`);
   calendar.setEvents(state.events);
-  await loadTotals();
+  await Promise.all([loadTotals(), loadSpending()]);
   if (state.selectedDate) await loadPayments(); // the day list depends on the loaded events
 }
 

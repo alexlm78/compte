@@ -666,6 +666,54 @@ func TestAutoRatesSettings(t *testing.T) {
 	}
 }
 
+func TestSpendingByCategory(t *testing.T) {
+	s := newTestStore(t)
+	food, _ := s.CreateCategory(Category{Name: "Food"})
+	fun, _ := s.CreateCategory(Category{Name: "Fun"})
+	usd, _ := s.CreateAccount(Account{Name: "USD", CurrencyCode: "USD", OpeningMinor: 100000})
+	gtq, _ := s.CreateAccount(Account{Name: "GTQ", CurrencyCode: "GTQ", OpeningMinor: 100000})
+	mxn, _ := s.CreateAccount(Account{Name: "MXN", CurrencyCode: "MXN", OpeningMinor: 100000})
+	mk := func(acc int64, kind string, minor int64, cat *int64, date string) {
+		t.Helper()
+		if _, err := s.CreateTransaction(Transaction{AccountID: acc, Kind: kind, AmountMinor: minor, CategoryID: cat, OccurredOn: date}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk(usd.ID, "expense", 10000, &food.ID, "2026-05-02")
+	mk(gtq.ID, "payment", 76529, &food.ID, "2026-05-03") // = 100.00 USD
+	mk(usd.ID, "expense", 5000, &fun.ID, "2026-05-04")
+	mk(usd.ID, "expense", 700, nil, "2026-05-05")        // no category
+	mk(usd.ID, "income", 99999, &food.ID, "2026-05-06")  // income is not spending
+	mk(usd.ID, "expense", 99999, &food.ID, "2026-06-01") // other month
+	mk(mxn.ID, "expense", 4000, &fun.ID, "2026-05-07")   // no rate path
+	if _, err := s.SaveRate(RateInput{From: "USD", To: "GTQ", Rate: "7.6529"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateTransfer(Transfer{FromAccountID: usd.ID, ToAccountID: gtq.ID, AmountMinor: 1000, OccurredOn: "2026-05-08"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.SpendingByCategory("2026-05-01", "2026-05-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Currency != "USD" || got.TotalMinor != 20000+5000+700 || len(got.Categories) != 3 {
+		t.Fatalf("totals: %+v", got)
+	}
+	if c := got.Categories[0]; c.Name != "Food" || c.Minor != 20000 || len(c.ByCurrency) != 2 {
+		t.Fatalf("biggest first: %+v", c)
+	}
+	if c := got.Categories[2]; c.CategoryID != nil || c.Name != "" || c.Minor != 700 {
+		t.Fatalf("uncategorized: %+v", c)
+	}
+	if len(got.Missing) != 1 || got.Missing[0] != "MXN" {
+		t.Fatalf("missing: %v", got.Missing)
+	}
+	if _, err := s.SpendingByCategory("2026-05-31", "2026-05-01"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad range: %v", err)
+	}
+}
+
 func TestExportCSVRows(t *testing.T) {
 	s := newTestStore(t)
 	usd, _ := s.CreateAccount(Account{Name: "=cmd|evil", CurrencyCode: "USD", OpeningMinor: 10000})
